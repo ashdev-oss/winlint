@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { withoutByteOrderMark } from './json.js';
 import { isRuleId, normalizeLevel } from './rules.js';
 import type { RuleId, RuleOverrides } from './types.js';
 
@@ -96,7 +97,7 @@ export async function loadConfig(root: string, explicit?: string): Promise<{ con
   } else {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(withoutByteOrderMark(text));
     } catch (error) {
       throw new WinlintError(`${file} isn't valid JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -107,7 +108,7 @@ export async function loadConfig(root: string, explicit?: string): Promise<{ con
   if (manifest === null) return { config: {}, path: null };
   let key: unknown;
   try {
-    key = (JSON.parse(manifest) as { winlint?: unknown } | null)?.winlint;
+    key = (JSON.parse(withoutByteOrderMark(manifest)) as { winlint?: unknown } | null)?.winlint;
   } catch {
     return { config: {}, path: null };
   }

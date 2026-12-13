@@ -41,11 +41,16 @@ const PLUGINS: Record<string, ParserOptions['plugins'][]> = {
 };
 
 const TEST_FOLDER =
-  /(?:^|\/)(?:tests?|__tests__|testdata|test-data|__fixtures__|fixtures?|__mocks__|e2e|spec|testing|integration)\//;
-const TEST_SUFFIX = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
-/** A file that matches none of this can't produce a source finding, so it doesn't need parsing. */
+  /(?:^|\/)(?:tests?|__tests__|testdata|test-data|test-utils|test-helpers|__fixtures__|fixtures?|__mocks__|e2e|spec|testing|integrations?|test-d|__test-d__|benchmarks?|examples?|demos?|playgrounds?|[\w.-]*[-_.]tests?|[a-z0-9]+Tests?)\//;
+const TEST_SUFFIX = /(?:\.(?:test|spec|vitest|e2e)|[-.]test-d|[-_]test)\.[cm]?[jt]sx?$/i;
+/** Folders, and file names, that hold code written for one platform other than Windows. */
+const OTHER_PLATFORM_FOLDER = /(?:^|\/)(?:linux|mac|macos|darwin|posix|unix|bsd|wayland|x11)\//i;
+const OTHER_PLATFORM_NAME = /^(?:[Ll]inux|[Mm]ac(?:[Oo][Ss])?|[Dd]arwin|[Pp]osix|[Uu]nix|[Ww]ayland|[Bb][Ss][Dd])(?=[A-Z0-9]|[._-]|$)/;
+/** A file that matches neither of these can't produce a source finding, so it doesn't need parsing. */
 const MAYBE_FINDING =
-  /['"`](?:node:)?(?:child_process|fs(?:\/promises)?)['"`]|['"`]\/(?:tmp|var|dev|usr|bin|sbin|etc|opt|proc|sys|root)\/|process\s*\.\s*env\s*(?:\.\s*(?:HOME|PATH)\b|\[\s*['"](?:HOME|PATH)['"])/i;
+  /['"`](?:node:)?(?:child_process|fs(?:\/promises)?)['"`]|['"`]\/(?:tmp|var|dev|usr|bin|sbin|etc|opt|proc|sys|root)(?:\/|['"`])|['"`]~\/|process\s*\.\s*env\s*(?:\.\s*PATH\b|\[\s*['"]PATH['"])/i;
+/** Names that are written in capitals and so are matched case by case. */
+const MAYBE_FINDING_NAMED = /\bHOME\b/;
 /** Names a condition uses when it tells platforms apart: process.platform, isWindows, os.platform()… */
 const PLATFORM_MENTION =
   /platform|win32|\bwindows\b|[a-z_.](?:win32|win|windows|linux|mac|darwin|posix|unix)\b|\b(?:linux|darwin|macos|mac|posix|unix)\b/i;
@@ -86,9 +91,15 @@ export function isSourceFile(path: string): boolean {
   return dot !== -1 && Object.hasOwn(PLUGINS, path.slice(dot).toLowerCase());
 }
 
-/** Reports whether a file holds tests or their fixtures. */
+/** Reports whether a file holds tests, their fixtures, or example and benchmark code. */
 export function isTestFile(path: string): boolean {
   return TEST_FOLDER.test(path) || TEST_SUFFIX.test(path);
+}
+
+/** Reports whether a file is named for a platform other than Windows, such as `mac/sign.ts` or `LinuxUpdater.ts`. */
+export function isForOtherPlatform(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return OTHER_PLATFORM_FOLDER.test(path) || OTHER_PLATFORM_NAME.test(name);
 }
 
 function isNode(value: unknown): value is AstNode {
@@ -116,6 +127,18 @@ function requireModule(init: AstNode | null | undefined): string | null {
   if (callee?.type === 'Import') return String(argument.value);
   if (callee?.type === 'Identifier' && callee.name === 'require') return String(argument.value);
   return null;
+}
+
+/** For `promisify(exec)`, the child_process function it wraps. */
+function promisified(init: AstNode | null | undefined, bindings: Bindings): Binding | null {
+  const call = unwrap(init);
+  if (!call || call.type !== 'CallExpression') return null;
+  const wrapper = resolveCallee(call.callee, bindings);
+  if (wrapper?.module !== 'util' || wrapper.name !== 'promisify') return null;
+  const argument = unwrap(call.arguments?.[0]);
+  if (!argument || argument.type !== 'Identifier') return null;
+  const inner = bindings.named.get(argument.name);
+  return inner?.module === CHILD_PROCESS ? inner : null;
 }
 
 function propertyName(property: AstNode, computed: boolean): string | null {
@@ -168,9 +191,24 @@ function staticString(expression: AstNode | null | undefined): { text: string; d
     }
     case 'BinaryExpression': {
       if (node.operator !== '+') return null;
-      const left = staticString(node.left);
-      const right = staticString(node.right);
-      return left && right ? { text: left.text + right.text, dynamic: left.dynamic || right.dynamic } : null;
+      // The parser reads a chain of + without going deeper each time, so this doesn't either.
+      const rest: AstNode[] = [];
+      let first: AstNode = node;
+      while (first.type === 'BinaryExpression' && first.operator === '+') {
+        rest.push(first.right);
+        const left = unwrap(first.left);
+        if (!left) return null;
+        first = left;
+      }
+      let text = '';
+      let dynamic = false;
+      for (const part of [first, ...rest.reverse()]) {
+        const piece = staticString(part);
+        if (!piece) return null;
+        text += piece.text;
+        dynamic = dynamic || piece.dynamic;
+      }
+      return { text, dynamic };
     }
     default:
       return null;
@@ -213,7 +251,7 @@ function isCmdShim(command: string): boolean {
 /** Lints one JavaScript or TypeScript file. */
 export function lintSource(path: string, text: string): Diagnostic[] {
   const attempts = PLUGINS[path.slice(path.lastIndexOf('.')).toLowerCase()];
-  if (!attempts || !MAYBE_FINDING.test(text)) return [];
+  if (!attempts || !(MAYBE_FINDING.test(text) || MAYBE_FINDING_NAMED.test(text))) return [];
 
   let program: AstNode | null = null;
   for (const plugins of attempts) {
@@ -235,16 +273,29 @@ export function lintSource(path: string, text: string): Diagnostic[] {
   if (!program) return [];
 
   const parents = new Map<AstNode, AstNode | null>();
-  const walk = (node: unknown, parent: AstNode | null, visit: (node: AstNode) => void): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, parent, visit);
-      return;
-    }
-    if (!isNode(node)) return;
-    parents.set(node, parent);
-    visit(node);
-    for (const key of Object.keys(node)) {
-      if (!SKIPPED_KEYS.has(key)) walk(node[key], node, visit);
+  const walk = (root: unknown, rootParent: AstNode | null, visit: (node: AstNode) => void): void => {
+    // An explicit stack, because the parser accepts trees deeper than the call stack can recurse over.
+    const pending: unknown[] = [root];
+    const owners: (AstNode | null)[] = [rootParent];
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      const owner = owners.pop()!;
+      if (Array.isArray(current)) {
+        for (let index = current.length - 1; index >= 0; index--) {
+          pending.push(current[index]);
+          owners.push(owner);
+        }
+      } else if (isNode(current)) {
+        parents.set(current, owner);
+        visit(current);
+        const keys = Object.keys(current);
+        for (let index = keys.length - 1; index >= 0; index--) {
+          const key = keys[index]!;
+          if (SKIPPED_KEYS.has(key)) continue;
+          pending.push(current[key]);
+          owners.push(current);
+        }
+      }
     }
   };
   const slice = (node: AstNode | null | undefined): string => (node ? text.slice(node.start, node.end) : '');
@@ -260,7 +311,20 @@ export function lintSource(path: string, text: string): Diagnostic[] {
           bindings.namespaces.set(specifier.local.name, module);
         }
       }
+    } else if (node.type === 'TSImportEqualsDeclaration') {
+      // `import cp = require('child_process')` in TypeScript
+      const reference = node.moduleReference;
+      const source = reference?.type === 'TSExternalModuleReference' ? reference.expression : reference;
+      if (source?.type === 'StringLiteral' && node.id?.type === 'Identifier') {
+        bindings.namespaces.set(node.id.name, normalizeModule(String(source.value)));
+      }
     } else if (node.type === 'VariableDeclarator') {
+      // `const run = promisify(exec)` runs its string the same way.
+      const wrapped = promisified(node.init, bindings);
+      if (wrapped) {
+        if (node.id?.type === 'Identifier') bindings.named.set(node.id.name, wrapped);
+        return;
+      }
       const required = requireModule(node.init);
       if (required === null) return;
       const module = normalizeModule(required);
@@ -275,8 +339,9 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     }
   });
 
-  // Tests hold POSIX paths on purpose, as fixtures, so the one rule that guesses stays out of them.
-  const checkPaths = !isTestFile(path);
+  // Tests and example code run where they are known to work, and code written for another platform
+  // never runs on Windows, so both are left alone. spawn-cmd is the exception: it fails everywhere.
+  const leaveAlone = isTestFile(path) || isForOtherPlatform(path);
   const lines = text.split(/\r?\n/);
   const disabledOn = (line: number, rule: string): boolean => {
     // The line before the finding, then the line of the finding itself.
@@ -289,6 +354,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
 
   const diagnostics: Diagnostic[] = [];
   const report = (rule: RuleId, message: string, node: AstNode, suggestion?: string): void => {
+    if (leaveAlone && rule !== 'spawn-cmd') return;
     const line = node.loc?.start.line;
     const column = node.loc?.start.column;
     if (line !== undefined && disabledOn(line, rule)) return;
@@ -301,6 +367,17 @@ export function lintSource(path: string, text: string): Diagnostic[] {
   };
   const reportShell = (findings: ShellFinding[], node: AstNode): void => {
     for (const finding of findings) report(finding.rule, finding.message, node, finding.suggestion);
+  };
+
+  const mentionsPlatform = new WeakMap<AstNode, boolean>();
+  const mentions = (part: unknown): boolean => {
+    if (!isNode(part)) return false;
+    let result = mentionsPlatform.get(part);
+    if (result === undefined) {
+      result = PLATFORM_MENTION.test(slice(part));
+      mentionsPlatform.set(part, result);
+    }
+    return result;
   };
 
   /**
@@ -318,7 +395,6 @@ export function lintSource(path: string, text: string): Diagnostic[] {
             : parent.type === 'SwitchStatement'
               ? parent.discriminant
               : undefined;
-      const mentions = (part: unknown): boolean => isNode(part) && PLATFORM_MENTION.test(slice(part));
       if (mentions(condition)) return true;
       // `test.runIf(isWindows)(() => { … })` and `it.skipIf(!isMac)(…)`
       if (
@@ -329,6 +405,26 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         return true;
       }
       if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod'].includes(parent.type) && mentions(parent.body)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /**
+   * True when the code around a `process.env.HOME` copes with it being
+   * undefined: a `||` or `??` fallback, or a condition that tests it.
+   */
+  const homeIsHandled = (node: AstNode): boolean => {
+    for (let child = node, parent = parents.get(node) ?? null; parent; child = parent, parent = parents.get(parent) ?? null) {
+      // Wrappers and member accesses keep referring to the same value.
+      if (UNWRAPPER.has(parent.type)) continue;
+      if ((parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') && parent.object === child) continue;
+      if (parent.type === 'LogicalExpression') {
+        if (parent.operator === '||' || parent.operator === '??') return true;
+        continue;
+      }
+      if ((parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') && isNode(parent.test) && /\bHOME\b/.test(slice(parent.test))) {
         return true;
       }
     }
@@ -354,8 +450,13 @@ export function lintSource(path: string, text: string): Diagnostic[] {
   const checkSpawner = (node: AstNode, name: string): void => {
     const file = staticString(node.arguments?.[0]);
     if (!file) return;
-    const args = staticArray(node.arguments?.[1]) ?? [];
-    const shell = shellOption(node.arguments?.[2], text);
+    // The options can also be the second argument, as in spawn(command, options).
+    const second = node.arguments?.[1];
+    const optionsSecond = unwrap(second)?.type === 'ObjectExpression';
+    // A variable there could be either, so the call is left alone where they differ.
+    const unclear = second !== undefined && !optionsSecond && unwrap(second)?.type !== 'ArrayExpression';
+    const args = second === undefined || optionsSecond || unclear ? [] : (staticArray(second) ?? []);
+    const shell = unclear ? undefined : shellOption(optionsSecond ? second : node.arguments?.[2], text);
     if (shell === 'decided per platform') return;
     const guarded = platformGuarded(node);
 
@@ -375,7 +476,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     }
     if (guarded) return;
 
-    if (!file.dynamic && isCmdShim(file.text)) {
+    if (!unclear && !file.dynamic && isCmdShim(file.text)) {
       const base = file.text.replace(/\\/g, '/').split('/').pop() ?? file.text;
       const what = /\.(?:cmd|bat)$/i.test(base) ? `"${base}" is a batch file` : `"${base}" is installed as "${base}.cmd" on Windows`;
       report(
@@ -395,14 +496,32 @@ export function lintSource(path: string, text: string): Diagnostic[] {
 
     if (node.type === 'StringLiteral' || (node.type === 'TemplateElement' && parent?.quasis?.[0] === node)) {
       const value: unknown = node.type === 'StringLiteral' ? node.value : node.value?.cooked;
-      if (checkPaths && typeof value === 'string' && POSIX_PATH.test(value) && !isModuleSpecifier(node, parent) && !platformGuarded(node)) {
+      // A string with a * in it is a pattern, not a path.
+      if (!leaveAlone && typeof value === 'string' && POSIX_PATH.test(value) && !value.includes('*') && !isModuleSpecifier(node, parent) && !platformGuarded(node)) {
         report('posix-path', `"${clip(value, 60)}" is a POSIX path that Windows doesn't have.`, node, 'Use os.tmpdir() and the other os and path helpers.');
       }
       return;
     }
 
+    if (node.type === 'ObjectPattern') {
+      // `const { HOME } = process.env`
+      if (parent?.type === 'VariableDeclarator' && isProcessEnv(unwrap(parent.init))) {
+        for (const property of node.properties ?? []) {
+          if (property.type === 'ObjectProperty' && propertyName(property.key, property.computed === true) === 'HOME' && !platformGuarded(node)) {
+            report('home-env', 'process.env.HOME is undefined on Windows.', property, 'Use os.homedir().');
+          }
+        }
+      }
+      return;
+    }
+
     if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
-      if (propertyName(node.property, node.computed === true) === 'HOME' && isProcessEnv(unwrap(node.object)) && !platformGuarded(node)) {
+      if (
+        propertyName(node.property, node.computed === true) === 'HOME' &&
+        isProcessEnv(unwrap(node.object)) &&
+        !platformGuarded(node) &&
+        !homeIsHandled(node)
+      ) {
         report('home-env', 'process.env.HOME is undefined on Windows.', node, 'Use os.homedir().');
       }
       return;

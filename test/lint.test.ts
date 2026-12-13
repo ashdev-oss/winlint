@@ -137,6 +137,35 @@ describe('lint', () => {
     expect(await rulesIn(guarded)).toEqual([]);
   });
 
+  it('reads .gitattributes in subfolders, where the nearest wins', async () => {
+    const root = await project({
+      '.gitattributes': '*.sh eol=lf\n',
+      'scripts/.gitattributes': '*.sh eol=crlf\n',
+      'scripts/build.sh': '#!/bin/sh\n',
+      'tools/deploy.sh': '#!/bin/sh\n',
+    });
+    const result = await lint(root);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['crlf-shell-script', 'scripts/build.sh']]);
+  });
+
+  it("isn't put off by a byte-order mark in the config or the manifest", async () => {
+    const root = await project({
+      'package.json': '﻿{"name":"demo","scripts":{"clean":"rm -rf dist"}}',
+      '.winlintrc.json': '﻿{"rules":{"posix-command":"off"}}',
+    });
+    expect(await rulesIn(root)).toEqual([]);
+  });
+
+  it('leaves fixture packages alone', async () => {
+    const root = await project({
+      'package.json': '{"name":"demo","scripts":{"clean":"rm -rf dist"}}',
+      'test/fixtures/app/package.json': '{"scripts":{"build":"rm -rf dist","lint":"mkdir -p x"}}',
+    });
+    const result = await lint(root);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['posix-command', 'package.json']]);
+    expect(result.filesChecked).toBe(1);
+  });
+
   it('suggests a Windows CI runner, as an info finding', async () => {
     const root = await project({ '.github/workflows/ci.yml': 'jobs:\n  test:\n    runs-on: ubuntu-latest\n' });
     const result = await lint(root);

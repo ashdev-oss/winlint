@@ -13,7 +13,7 @@ const source = (text: string, path = 'src/example.ts') => lintSource(path, text)
 const packageJson = (command: string) => checkPackageJson('package.json', JSON.stringify({ scripts: { build: command } }));
 /** Every shell rule reaches the outside world as a finding on an npm script. */
 const script = packageJson;
-const tree = (...paths: string[]) => checkTree(paths.map((path) => file(path)), { maxPathLength: 200, attributes: null });
+const tree = (...paths: string[]) => checkTree(paths.map((path) => file(path)), { maxPathLength: 200, attributes: new Map() });
 
 /**
  * One way of triggering every rule. A rule without a sample fails this test,
@@ -39,7 +39,7 @@ const SAMPLES: Record<RuleId, () => { rule: RuleId; severity: Severity }[]> = {
   'case-collision': () => tree('src/Utils.js', 'src/utils.js'),
   'invalid-filename': () => tree('src/nul.txt'),
   'long-path': () => tree(`src/${'a'.repeat(210)}.ts`),
-  'symlink': () => checkTree([file('docs', '120000')], { maxPathLength: 200, attributes: null }),
+  'symlink': () => checkTree([file('docs', '120000')], { maxPathLength: 200, attributes: new Map() }),
   'crlf-shell-script': () => tree('scripts/build.sh'),
   'spawn-shell': () => source("import { spawn } from 'child_process';\nspawn('sh', ['-c', command]);"),
   'spawn-cmd': () => source("import { execFile } from 'child_process';\nexecFile('npm', ['install']);"),

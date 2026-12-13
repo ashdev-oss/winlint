@@ -1,5 +1,5 @@
 import { diagnostic } from '../diagnostic.js';
-import { scriptKeyPositions } from '../json.js';
+import { scriptKeyPositions, withoutByteOrderMark } from '../json.js';
 import { analyzeScript } from '../shell.js';
 import type { Diagnostic } from '../types.js';
 
@@ -11,7 +11,7 @@ export function isPackageJson(path: string): boolean {
 export function checkPackageJson(path: string, text: string): Diagnostic[] {
   let manifest: unknown;
   try {
-    manifest = JSON.parse(text);
+    manifest = JSON.parse(withoutByteOrderMark(text));
   } catch {
     return [];
   }

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { withoutByteOrderMark } from './json.js';
 import { createIgnoreMatcher, parseGitignore } from './ignore.js';
 import type { FileEntry, FileSource } from './types.js';
 
@@ -9,7 +10,11 @@ const run = promisify(execFile);
 const SKIPPED_DIRS = new Set(['node_modules', '.git']);
 
 function reader(root: string): FileSource['readFile'] {
-  return (file) => readFile(path.join(root, file), 'utf8').catch(() => null);
+  return (file) =>
+    readFile(path.join(root, file), 'utf8').then(
+      (text) => withoutByteOrderMark(text),
+      () => null,
+    );
 }
 
 /** Lists the files in git's index, or returns null when the directory isn't a git repository. */

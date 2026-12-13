@@ -5,6 +5,11 @@ export interface Position {
   column: number;
 }
 
+/** Removes the byte-order mark that some Windows editors put in front of a file. */
+export function withoutByteOrderMark(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 /**
  * Finds where each key under the top-level "scripts" object starts in a
  * package.json file, so findings can point at the line they came from.

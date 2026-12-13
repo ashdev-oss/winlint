@@ -97,9 +97,9 @@ npm runs scripts in `cmd.exe` on Windows and in `sh` everywhere else. These rule
 | `shell-variable` | error | `$VAR`, which cmd.exe doesn't expand |
 | `windows-variable` | error | `%VAR%`, which POSIX shells don't expand |
 | `single-quotes` | warning | `'quoted text'`, which cmd.exe passes through with the quotes |
-| `semicolon` | error | `a; b`. cmd.exe doesn't treat `;` as a separator |
+| `semicolon` | error | `a; b` and line breaks. cmd.exe treats `;` as text and drops everything after the first line |
 | `background-operator` | warning | `a & b`. Backgrounds on POSIX, runs in order on Windows |
-| `shell-construct` | error | `if`, `for`, `set -e`, `( … )` grouping, `#` comments, `&>` redirects |
+| `shell-construct` | error | `if`, `for`, `set -e`, `( … )` grouping, `#` comments, `&>` redirects, `time` prefixes |
 | `tilde-path` | error | `cd ~/project`, which cmd.exe doesn't expand |
 | `redirect-dev-null` | error | `> /dev/null` |
 
@@ -111,7 +111,7 @@ These rules look at what git tracks, so they work no matter which platform winli
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
-| `case-collision` | error | `src/Utils.js` and `src/utils.js`. Windows and macOS checkouts keep only one |
+| `case-collision` | error | `src/Utils.js` and `src/utils.js`, or `Utils/a.js` and `utils/a.js`. Windows and macOS checkouts keep only one |
 | `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.` |
 | `long-path` | warning | Paths over 200 characters, close to Windows' 260 limit |
 | `symlink` | warning | Tracked symlinks, which become text files on Windows without Developer Mode |
@@ -126,11 +126,13 @@ These rules parse the code and follow imports, so a function that merely happens
 | `spawn-shell` | error | `spawn('sh', …)` and `shell: 'bash'` |
 | `spawn-cmd` | error | `spawn('npm', …)` without `shell: true`. Node refuses to start `.cmd` shims without a shell |
 | `symlink-type` | warning | `fs.symlink(a, b)` without a type. The default needs admin rights on Windows |
-| `posix-path` | warning | `'/tmp/out.json'`, `'/etc/hosts'`, `'~/config'`. Skips tests, where such paths are fixtures |
+| `posix-path` | warning | `'/tmp/out.json'`, `'/etc/hosts'`, `'~/config'` |
 | `home-env` | warning | `process.env.HOME`, which is undefined on Windows |
 | `path-delimiter` | warning | `process.env.PATH.split(':')`. Windows separates entries with `;` |
 
 Commands inside `exec()` and `execSync()` are checked with the script rules above.
+
+winlint stays out of test files, fixtures, examples and benchmarks: by folder (`test/`, `__tests__/`, `fixtures/`, `benchmarks/`, `examples/`, `…-tests/`) or by name (`*.test.ts`, `*.spec.js`, `*-test.ts`). Tests usually run where they are known to work, and their fixtures hold such paths on purpose. It also stays out of code written for another platform, by folder (`mac/`, `linux/`, `posix/`) or by file name (`LinuxUpdater.ts`, `WaylandDisplayServer.ts`). The exception is `spawn-cmd`, which fails wherever the call runs. The same goes for a `package.json` inside a test folder: it is a fixture, and its scripts aren't linted.
 
 ### Continuous integration
 

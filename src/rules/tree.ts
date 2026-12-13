@@ -1,11 +1,11 @@
 import { diagnostic } from '../diagnostic.js';
-import { isLfProtected, type AttrLine } from '../gitattributes.js';
+import { isLfProtected, type AttributeFiles } from '../gitattributes.js';
 import type { Diagnostic, FileEntry } from '../types.js';
 
 export interface TreeOptions {
   maxPathLength: number;
-  /** The root .gitattributes, or null when the repository has none. */
-  attributes: AttrLine[] | null;
+  /** Every .gitattributes in the repository, by directory. Empty when there are none. */
+  attributes: AttributeFiles;
 }
 
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\..*)?$/i;
@@ -31,8 +31,8 @@ export function checkTree(files: readonly FileEntry[], options: TreeOptions): Di
 function checkCaseCollisions(files: readonly FileEntry[]): Diagnostic[] {
   const groups = new Map<string, FileEntry[]>();
   for (const file of files) {
-    const name = file.path.slice(file.path.lastIndexOf('/') + 1);
-    const key = `${file.path.slice(0, file.path.length - name.length)}${name.toLowerCase()}`;
+    // The whole path counts: `Utils/a.js` and `utils/a.js` also end up as one file.
+    const key = file.path.toLowerCase();
     const group = groups.get(key);
     if (group) group.push(file);
     else groups.set(key, [file]);
@@ -103,7 +103,7 @@ function checkSymlinks(files: readonly FileEntry[]): Diagnostic[] {
     );
 }
 
-function checkShellScripts(files: readonly FileEntry[], attributes: AttrLine[] | null): Diagnostic[] {
+function checkShellScripts(files: readonly FileEntry[], attributes: AttributeFiles): Diagnostic[] {
   return files
     .filter((file) => file.path.endsWith('.sh'))
     .filter((file) => !isLfProtected(file.path, attributes))

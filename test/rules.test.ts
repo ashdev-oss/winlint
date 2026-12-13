@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { checkWorkflows } from '../src/rules/ci.js';
 import { checkPackageJson } from '../src/rules/scripts.js';
 import { checkTree, invalidSegment } from '../src/rules/tree.js';
-import { parseGitattributes } from '../src/gitattributes.js';
+import { collectGitattributes } from '../src/gitattributes.js';
 import type { FileEntry } from '../src/types.js';
 
 const entry = (path: string, mode = '100644'): FileEntry => ({ path, mode });
+const noAttributes = new Map();
 const check = (files: FileEntry[], attributes: string | null = null, maxPathLength = 200): string[] =>
   checkTree(files, {
     maxPathLength,
-    attributes: attributes === null ? null : parseGitattributes(attributes),
+    attributes: attributes === null ? noAttributes : collectGitattributes([{ path: '.gitattributes', text: attributes }]),
   }).map((diagnostic) => diagnostic.rule);
 
 describe('checkPackageJson', () => {
@@ -24,6 +25,10 @@ describe('checkPackageJson', () => {
     expect(checkPackageJson('package.json', '{ not json')).toEqual([]);
     expect(checkPackageJson('package.json', JSON.stringify({ name: 'demo' }))).toEqual([]);
     expect(checkPackageJson('package.json', JSON.stringify({ scripts: { broken: 42 } }))).toEqual([]);
+  });
+
+  it("isn't put off by the byte-order mark some Windows editors add", () => {
+    expect(checkPackageJson('package.json', '﻿{"scripts":{"clean":"rm -rf dist"}}').map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
   });
 
   it('ignores scripts named as comments, which never run', () => {
@@ -58,7 +63,7 @@ describe('checkTree', () => {
   it('flags two files that differ only by case', () => {
     const diagnostics = checkTree([entry('src/Utils.js'), entry('src/index.ts'), entry('src/utils.js')], {
       maxPathLength: 200,
-      attributes: null,
+      attributes: noAttributes,
     });
     expect(diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['case-collision']);
     expect(diagnostics[0]?.message).toBe(
@@ -74,6 +79,17 @@ describe('checkTree', () => {
 
   it("doesn't confuse files with the same name in different folders", () => {
     expect(check([entry('src/a.js'), entry('lib/A.js')])).toEqual([]);
+  });
+
+  it('flags two paths that differ only by the case of a folder', () => {
+    const diagnostics = checkTree([entry('Utils/a.js'), entry('utils/a.js'), entry('Src/b.js'), entry('src/c.js')], {
+      maxPathLength: 200,
+      attributes: noAttributes,
+    });
+    expect(diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['case-collision', 'Utils/a.js']]);
+    expect(diagnostics[0]?.message).toBe(
+      '`Utils/a.js` differs from `utils/a.js` only by letter case. Windows and macOS checkouts can hold only one of them, so one is lost on checkout.',
+    );
   });
 
   it.each(['a:b.txt', 'what?.md', 'src/nul.txt', 'docs/readme.', 'aux.json'])('flags the name %j', (path) => {
@@ -107,6 +123,24 @@ describe('checkTree', () => {
 
   it('only looks at .sh files for line endings', () => {
     expect(check([entry('scripts/build.bash'), entry('bin/cli')])).toEqual([]);
+  });
+
+  it('reads .gitattributes in subfolders, where the nearest wins', () => {
+    const attributes = collectGitattributes([
+      { path: '.gitattributes', text: '*.sh eol=lf' },
+      { path: 'scripts/.gitattributes', text: '*.sh eol=crlf' },
+      { path: 'tools/.gitattributes', text: '*.sh -text' },
+    ]);
+    const files = ['scripts/build.sh', 'scripts/sub/deploy.sh', 'tools/release.sh', 'other.sh'].map((path) => entry(path));
+    const flagged = checkTree(files, { maxPathLength: 200, attributes }).map((diagnostic) => diagnostic.location.file);
+    expect(flagged).toEqual(['scripts/build.sh', 'scripts/sub/deploy.sh']);
+  });
+
+  it('anchors a pattern with a slash to the folder of its .gitattributes', () => {
+    const attributes = collectGitattributes([{ path: 'scripts/.gitattributes', text: 'bin/*.sh text eol=lf' }]);
+    const files = ['scripts/bin/x.sh', 'scripts/x.sh'].map((path) => entry(path));
+    const flagged = checkTree(files, { maxPathLength: 200, attributes }).map((diagnostic) => diagnostic.location.file);
+    expect(flagged).toEqual(['scripts/x.sh']);
   });
 });
 

@@ -2,11 +2,11 @@ import path from 'node:path';
 import { loadConfig, WinlintError } from './config.js';
 import { isDirectory, loadFileSource } from './files.js';
 import { createIgnoreMatcher } from './ignore.js';
-import { parseGitattributes, type AttrLine } from './gitattributes.js';
+import { collectGitattributes } from './gitattributes.js';
 import { defaultSeverity } from './rules.js';
 import { checkWorkflows, isWorkflow } from './rules/ci.js';
 import { checkPackageJson, isPackageJson } from './rules/scripts.js';
-import { isSourceFile, lintSource } from './rules/source.js';
+import { isSourceFile, isTestFile, lintSource } from './rules/source.js';
 import { checkTree } from './rules/tree.js';
 import type { Diagnostic, FileSource, LintOptions, LintResult, RuleId, RuleLevel, Severity } from './types.js';
 
@@ -44,8 +44,15 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const maxPathLength = options.maxPathLength ?? config.maxPathLength ?? DEFAULT_MAX_PATH_LENGTH;
 
   const inspectable = files.filter((file) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path));
-  const texts = await readAll(source, ['.gitattributes', ...inspectable.map((file) => file.path)]);
-  const attributes = texts.has('.gitattributes') ? parseGitattributes(texts.get('.gitattributes')!) : null;
+  // Every .gitattributes counts, because one in a subfolder overrides the root's for the files under it.
+  const attributePaths = files.filter((file) => file.path === '.gitattributes' || file.path.endsWith('/.gitattributes')).map((file) => file.path);
+  const texts = await readAll(source, [...attributePaths, ...inspectable.map((file) => file.path)]);
+  const attributes = collectGitattributes(
+    attributePaths.flatMap((path) => {
+      const text = texts.get(path);
+      return text === undefined ? [] : [{ path, text }];
+    }),
+  );
 
   const diagnostics: Diagnostic[] = checkTree(files, { maxPathLength, attributes });
   const workflows: { path: string; text: string }[] = [];
@@ -54,6 +61,8 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   for (const file of inspectable) {
     const text = texts.get(file.path);
     if (text === undefined) continue;
+    // A package.json under a test folder is a fixture: its scripts are data, not commands anyone runs.
+    if (isPackageJson(file.path) && isTestFile(file.path)) continue;
     filesChecked++;
     if (isPackageJson(file.path)) diagnostics.push(...checkPackageJson(file.path, text));
     else if (isWorkflow(file.path)) workflows.push({ path: file.path, text });
@@ -71,13 +80,15 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
     })
     .map((diagnostic) => ({ ...diagnostic, severity: (levels[diagnostic.rule] ?? defaultSeverity(diagnostic.rule)) as Severity }));
 
+  // Plain text order, so that the output is the same whatever locale the machine has.
+  const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   kept.sort(
     (a, b) =>
-      a.location.file.localeCompare(b.location.file) ||
+      byText(a.location.file, b.location.file) ||
       (a.location.line ?? 0) - (b.location.line ?? 0) ||
       (a.location.column ?? 0) - (b.location.column ?? 0) ||
-      (a.location.script ?? '').localeCompare(b.location.script ?? '') ||
-      a.rule.localeCompare(b.rule),
+      byText(a.location.script ?? '', b.location.script ?? '') ||
+      byText(a.rule, b.rule),
   );
 
   const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };

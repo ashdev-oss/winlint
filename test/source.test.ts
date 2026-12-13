@@ -22,6 +22,17 @@ describe('lintSource: exec and execSync', () => {
     expect(lint(code("import { execSync as run } from 'child_process';", "run('cat x');"))).toEqual(['posix-command']);
   });
 
+  it('follows promisify and TypeScript import-equals', () => {
+    expect(
+      lint(code("import { exec } from 'child_process';", "import { promisify } from 'util';", 'const run = promisify(exec);', "await run('rm -rf build');")),
+    ).toEqual(['posix-command']);
+    expect(
+      lint(code("import util from 'node:util';", "const { execFile } = await import('node:child_process');", 'const run = util.promisify(execFile);', "await run('npm', ['install']);")),
+    ).toEqual(['spawn-cmd']);
+    expect(lint("import cp = require('child_process');\ncp.execSync('rm -rf x');")).toEqual(['posix-command']);
+    expect(lint(code("import { promisify } from 'util';", 'const run = promisify(readFile);', "await run('/tmp/x');"))).toEqual(['posix-path']);
+  });
+
   it('reads template literals and concatenated strings', () => {
     expect(lint(code("import { exec } from 'child_process';", 'exec(`rm -rf ${dir}`);'))).toEqual(['posix-command']);
     expect(lint(code("import { exec } from 'child_process';", "exec('rm' + ' -rf dist');"))).toEqual(['posix-command']);
@@ -74,6 +85,15 @@ describe('lintSource: spawn and execFile', () => {
     expect(lint(code("import { spawn } from 'child_process';", "spawn('npm', ['install'], { shell: true });"))).toEqual([]);
     expect(lint(code("import { spawn } from 'child_process';", "spawn(process.execPath, [script]);", "spawn('tools/build.exe');"))).toEqual([]);
   });
+
+  it('accepts the options as the second argument', () => {
+    expect(lint(code("import { spawn, execFileSync } from 'child_process';", "spawn('npm', { shell: true });", "execFileSync('npm', { shell: true });"))).toEqual([]);
+  });
+
+  it("stays out when a variable could be the options or the arguments", () => {
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('npm', options);", "spawn('npm', args);"))).toEqual([]);
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('rm', options);"))).toEqual(['posix-command']);
+  });
 });
 
 describe('lintSource: paths and environment', () => {
@@ -100,6 +120,30 @@ describe('lintSource: paths and environment', () => {
     expect(lint(code('const home = process.env.HOME;'))).toEqual(['home-env']);
     expect(lint(code("const home = process.env['HOME'];"))).toEqual(['home-env']);
     expect(lint(code('const home = process.env.USERPROFILE;'))).toEqual([]);
+  });
+
+  it("leaves HOME alone when the code copes with it being undefined", () => {
+    expect(
+      lint(
+        code(
+          "import os from 'node:os';",
+          'const a = process.env.HOME || os.homedir();',
+          'const b = process.env.HOME ?? os.homedir();',
+          'const c = process.env.HOME ? process.env.HOME : os.homedir();',
+          'const d = process.env.USERPROFILE || process.env.HOME;',
+          'if (process.env.HOME) console.log(process.env.HOME.length);',
+        ),
+      ),
+    ).toEqual([]);
+    expect(lint(code('const x = process.env.HOME?.length ?? 0;'))).toEqual([]);
+    expect(lint(code('const x = process.env.HOME?.length;'))).toEqual(['home-env']);
+  });
+
+  it('finds HOME taken by destructuring', () => {
+    expect(lint(code('const { HOME } = process.env;'))).toEqual(['home-env']);
+    expect(lint(code('const { HOME: home, USERPROFILE } = process.env;'))).toEqual(['home-env']);
+    expect(lint(code('const { USERPROFILE } = process.env;'))).toEqual([]);
+    expect(lint(code('const { HOME } = other;'))).toEqual([]);
   });
 
   it("flags splitting PATH on ':'", () => {
@@ -184,5 +228,56 @@ describe('lintSource: housekeeping', () => {
 
   it('ignores files it cannot parse', () => {
     expect(lint('this is ( not valid javascript @@@ %%')).toEqual([]);
+  });
+
+  it("parses a file whose only clue is a lone POSIX path", () => {
+    expect(lint(code("const socket = '/tmp';"))).toEqual(['posix-path']);
+    expect(lint(code("const config = '~/config.json';"))).toEqual(['posix-path']);
+    expect(lint(code('const route = "/api/users";'))).toEqual([]);
+    expect(lint(code('const home = HOME;'))).toEqual([]);
+  });
+
+  it('stays out of tests, fixtures, examples and benchmarks, except for spawn-cmd', () => {
+    const source = code("import { execSync, execFile } from 'child_process';", "execSync('rm -rf dist');", "const socket = '/tmp/x';", "execFile('npm', ['install']);");
+    const places = [
+      'src/a.test.ts',
+      'src/a.spec.ts',
+      'test-d/a.test-d.ts',
+      'src/log-viewer-test.ts',
+      'benchmarks/run.js',
+      'examples/demo/index.js',
+      'integrationTests/flows/x.ts',
+      'packages/api-tests/x.ts',
+      'scripts/test-utils/setup.ts',
+    ];
+    for (const file of places) expect(lint(source, file), file).toEqual(['spawn-cmd']);
+    expect(lint(source, 'src/regular.ts')).toEqual(['posix-command', 'posix-path', 'spawn-cmd']);
+  });
+
+  it('stays out of code written for another platform, except for spawn-cmd', () => {
+    expect(lint(code("import { execSync } from 'child_process';", "execSync('/usr/bin/security -i x');"), 'packages/app/src/codeSign/mac/macCodeSign.ts')).toEqual([]);
+    expect(lint(code("execSync('open x');"), 'src/LinuxUpdater.ts')).toEqual([]);
+    expect(lint(code("execSync('open x');"), 'src/PosixShellUtils.ts')).toEqual([]);
+    expect(lint(code("const { HOME } = process.env;"), 'src/wayland/display.ts')).toEqual([]);
+    expect(lint(code("import { execFile } from 'child_process';", "execFile('npm', ['install']);"), 'src/mac/install.ts')).toEqual(['spawn-cmd']);
+    // A name that merely begins like a platform word belongs to an ordinary file.
+    for (const file of ['src/MachineHelper.ts', 'src/macros.ts', 'src/unixify.ts', 'src/windows/registry.ts']) {
+      expect(lint(code("const socket = '/tmp/x';"), file), file).toEqual(['posix-path']);
+    }
+  });
+
+  it("doesn't take a pattern for a path", () => {
+    expect(lint(code("const ignore = '/tmp/**/*';"))).toEqual([]);
+    expect(lint(code("const ignore = ['/etc/hosts', 'x*'];"))).toEqual(['posix-path']);
+  });
+
+  it("doesn't judge find without arguments to go on", () => {
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('find', args);"))).toEqual([]);
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('find', ['.', '-name', 'x']);"))).toEqual(['differs-on-windows']);
+  });
+
+  it('reads a long chain of + without running out of stack', () => {
+    const chain = Array.from({ length: 20000 }, () => "'a'").join(' + ');
+    expect(lint(code("import { exec } from 'child_process';", `exec('rm -rf dist + ' + ${chain});`))).toEqual(['posix-command']);
   });
 });
