@@ -1,0 +1,234 @@
+# winlint
+
+**Lint a Node project for the things that break on Windows.**
+
+winlint reads a repository and reports what will fail on a Windows machine: npm scripts that use `rm`, `cp` or `NODE_ENV=test`, files that can't be checked out there, hard-coded `/tmp` paths, `spawn()` calls that can't start `npm`, and more. Every finding comes with a fix.
+
+It runs on every platform and it never executes your code, so maintainers on macOS and Linux can catch Windows breakage before a Windows user reports it.
+
+## Quick start
+
+```sh
+npx winlint .
+```
+
+That's all. There is nothing to configure and nothing to install. Needs Node.js 22 or later.
+
+To keep a project clean, add it as a development dependency:
+
+```sh
+npm install --save-dev winlint
+```
+
+```json
+{
+  "scripts": {
+    "lint:windows": "winlint"
+  }
+}
+```
+
+## Example
+
+This is the real output of winlint 0.1.0 on [better-sqlite3](https://github.com/WiseLibs/better-sqlite3):
+
+```text
+deps/download.sh
+  ⚠ crlf-shell-script
+    "deps/download.sh" isn't forced to LF by .gitattributes. Git on Windows defaults to core.autocrlf=true, so the file is checked out with CRLF line endings and Git Bash fails on it.
+    → Add "*.sh text eol=lf" to .gitattributes.
+
+package.json:53:5  scripts.download
+  ✖ posix-command
+    `bash` doesn't exist on Windows, where npm runs this script in cmd.exe.
+    bash ./deps/download.sh
+    → Port the logic to Node, or document Git Bash or WSL as a requirement.
+
+package.json:54:5  scripts.clean
+  ✖ posix-command
+    `rm` doesn't exist on Windows, where npm runs this script in cmd.exe.
+    rm -rf node_modules build prebuilds
+    → Use "rimraf <path>", "shx rm <path>" or fs.rmSync(path, { recursive: true, force: true }).
+
+2 errors, 1 warning in 2 files (checked 70 files)
+```
+
+In a run over 18 popular open-source projects, 14 had at least one error. A few of the findings:
+
+| Project | What winlint found |
+| --- | --- |
+| NestJS | `prepublishOnly` runs `pbcopy`, which only exists on macOS |
+| drizzle-orm | `rm -f package.tgz`, `mv *.tgz package.tgz` and `(cd dist && …)` grouping in package scripts |
+| SvelteKit, Vite, Vitest | `DEV=true playwright test`. Inline variables don't work in cmd.exe |
+| pm2 | `process.env.HOME` in 20 places. It is undefined on Windows |
+| rollup | 19 tracked symlinks, which Windows checks out as text files without Developer Mode |
+
+## What it checks
+
+winlint has 28 rules in four groups. Each has a default level: errors fail the run, warnings don't, and info findings are suggestions.
+
+### npm scripts, and strings handed to `exec()`
+
+npm runs scripts in `cmd.exe` on Windows and in `sh` everywhere else. These rules parse each script the way a shell would and report what the two disagree on.
+
+| Rule | Level | What it catches |
+| --- | --- | --- |
+| `posix-command` | error | A command that doesn't exist on Windows: `rm`, `cp`, `bash`, `sed`, `open`, `sudo`… |
+| `windows-command` | error | A command that only exists on Windows: `del`, `start`, `cmd`, `taskkill`… |
+| `differs-on-windows` | error | A command that exists on Windows but takes other arguments: `find . -name`, `mkdir -p`, `timeout 10`, `echo -n` |
+| `missing-on-windows` | warning | A tool that isn't installed by default: `make`, `wget`, `zip`, `python` |
+| `shell-script` | error | Runs a `.sh` file, which Windows can't execute |
+| `windows-script` | error | Runs a `.cmd`, `.bat` or `.ps1` file, which macOS and Linux can't |
+| `inline-env` | error | `NODE_ENV=test jest`. Use `cross-env` |
+| `shell-substitution` | error | `$(...)` and backticks |
+| `shell-variable` | error | `$VAR`, which cmd.exe doesn't expand |
+| `windows-variable` | error | `%VAR%`, which POSIX shells don't expand |
+| `single-quotes` | warning | `'quoted text'`, which cmd.exe passes through with the quotes |
+| `semicolon` | error | `a; b`. cmd.exe doesn't treat `;` as a separator |
+| `background-operator` | warning | `a & b`. Backgrounds on POSIX, runs in order on Windows |
+| `shell-construct` | error | `if`, `for`, `set -e`, `( … )` grouping, `#` comments, `&>` redirects |
+| `tilde-path` | error | `cd ~/project`, which cmd.exe doesn't expand |
+| `redirect-dev-null` | error | `> /dev/null` |
+
+`cross-env` and `cross-env-shell` are recognised: the first covers inline variables, and the second also covers quoting.
+
+### The repository's file list
+
+These rules look at what git tracks, so they work no matter which platform winlint runs on.
+
+| Rule | Level | What it catches |
+| --- | --- | --- |
+| `case-collision` | error | `src/Utils.js` and `src/utils.js`. Windows and macOS checkouts keep only one |
+| `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.` |
+| `long-path` | warning | Paths over 200 characters, close to Windows' 260 limit |
+| `symlink` | warning | Tracked symlinks, which become text files on Windows without Developer Mode |
+| `crlf-shell-script` | warning | A `.sh` file that `.gitattributes` doesn't force to LF |
+
+### JavaScript and TypeScript source
+
+These rules parse the code and follow imports, so a function that merely happens to be called `exec` is left alone.
+
+| Rule | Level | What it catches |
+| --- | --- | --- |
+| `spawn-shell` | error | `spawn('sh', …)` and `shell: 'bash'` |
+| `spawn-cmd` | error | `spawn('npm', …)` without `shell: true`. Node refuses to start `.cmd` shims without a shell |
+| `symlink-type` | warning | `fs.symlink(a, b)` without a type. The default needs admin rights on Windows |
+| `posix-path` | warning | `'/tmp/out.json'`, `'/etc/hosts'`, `'~/config'`. Skips tests, where such paths are fixtures |
+| `home-env` | warning | `process.env.HOME`, which is undefined on Windows |
+| `path-delimiter` | warning | `process.env.PATH.split(':')`. Windows separates entries with `;` |
+
+Commands inside `exec()` and `execSync()` are checked with the script rules above.
+
+### Continuous integration
+
+| Rule | Level | What it catches |
+| --- | --- | --- |
+| `ci-windows` | info | GitHub Actions workflows, but none that runs on a Windows runner |
+
+Run `winlint --list-rules` to see the same list in your terminal.
+
+## Configuration
+
+winlint works without configuration. To change its behaviour, add a `.winlintrc.json` file to the project root, or a `"winlint"` key to `package.json`:
+
+```json
+{
+  "ignore": ["test/fixtures/**", "website/**"],
+  "rules": { "symlink": "off", "long-path": "info" },
+  "scripts": { "deploy": "off", "docs": ["shell-script"] },
+  "maxPathLength": 200
+}
+```
+
+| Option | Meaning |
+| --- | --- |
+| `ignore` | Files to skip, in [gitignore syntax](https://git-scm.com/docs/gitignore). `!` negates and a trailing slash means directories |
+| `rules` | Levels that override the defaults: `"error"`, `"warning"`, `"info"` or `"off"` |
+| `scripts` | Per npm script: `"off"` silences every rule for it, and a list of rule names silences those |
+| `maxPathLength` | Where the `long-path` rule starts |
+
+Patterns in `ignore` and command-line options are merged with the config file.
+
+### Silencing one line
+
+In JavaScript and TypeScript files, a comment turns rules off for one line:
+
+```js
+// winlint-disable-next-line posix-path, home-env
+const socket = '/var/run/app.sock';
+
+const cache = '/var/cache/app'; // winlint-disable-line
+```
+
+Without rule names, the comment turns off every rule for that line.
+
+## Command line
+
+```text
+winlint [options] [path]
+
+Options
+  -c, --config <file>        Config file to read (default: .winlintrc.json, then
+                             the "winlint" key of package.json)
+      --ignore <glob>        Skip files matching the glob (repeatable)
+      --rule <id>=<level>    Set a rule to error, warning, info or off (repeatable)
+      --max-path-length <n>  Flag paths longer than n characters (default: 200)
+      --max-warnings <n>     Exit with 1 when there are more than n warnings
+      --format <format>      text (default), json or github
+      --json                 Same as --format json
+      --github               Same as --format github
+      --quiet                Only show errors
+      --no-color             Disable colors
+      --list-rules           Print every rule and exit
+  -h, --help                 Show this help
+  -v, --version              Print the version
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No errors, and warnings within the limit |
+| 1 | Errors found |
+| 2 | Invalid usage, such as an unknown rule or a missing directory |
+
+## Continuous integration
+
+`--format github` prints [workflow commands](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/workflow-commands-for-github-actions), so each finding shows up as an annotation on the commit or pull request:
+
+```yaml
+      - run: npx --yes winlint . --format github --max-warnings 0
+```
+
+Add the step to a job that already runs on `ubuntu-latest`. winlint finds Windows problems from any platform.
+
+## How it decides what to lint
+
+- **In a git repository**, winlint lints the files in git's index. That matches what other people get when they clone, and it lets winlint see files that the current platform can't create. Stage new files with `git add` to include them.
+- **Elsewhere**, it walks the directory, skipping `node_modules`, `.git` and whatever the root `.gitignore` excludes.
+
+## Limitations
+
+- **Static only.** winlint reads files and runs nothing from your project. It can tell you that `rm` doesn't exist on Windows, not whether your tests pass there.
+- **It assumes npm's default shell.** If your project sets `script-shell` in `.npmrc`, or only supports development inside WSL, the script rules describe problems you don't have. Turn those rules off in the configuration.
+- **Recognising platform checks is a heuristic.** Code behind `if (process.platform === 'win32')`, a constant such as `isWindows`, `test.runIf(isWindows)(…)` or an enclosing function that mentions the platform is left alone. Anything more elaborate can produce a finding that doesn't apply to you. Silence it with a comment.
+- **No automatic fixes yet.** Every finding says how to fix it, but winlint doesn't edit files.
+
+## Use it from code
+
+```js
+import { lint } from 'winlint';
+
+const result = await lint(process.cwd(), { ignore: ['test/fixtures/**'] });
+
+console.log(result.counts); // { error: 2, warning: 1, info: 0 }
+for (const finding of result.diagnostics) {
+  console.log(finding.location.file, finding.rule, finding.message);
+}
+```
+
+## Contributing
+
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set things up and how to add a rule.
+
+## License
+
+[MIT](LICENSE)

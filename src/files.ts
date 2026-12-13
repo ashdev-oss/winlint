@@ -1,0 +1,79 @@
+import { execFile } from 'node:child_process';
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { createIgnoreMatcher, parseGitignore } from './ignore.js';
+import type { FileEntry, FileSource } from './types.js';
+
+const run = promisify(execFile);
+const SKIPPED_DIRS = new Set(['node_modules', '.git']);
+
+function reader(root: string): FileSource['readFile'] {
+  return (file) => readFile(path.join(root, file), 'utf8').catch(() => null);
+}
+
+/** Lists the files in git's index, or returns null when the directory isn't a git repository. */
+export async function gitFileSource(root: string): Promise<FileSource | null> {
+  let stdout: string;
+  try {
+    const result = await run('git', ['ls-files', '--stage', '-z'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      windowsHide: true,
+    });
+    stdout = String(result.stdout);
+  } catch {
+    return null;
+  }
+  // An empty index usually means "nothing staged yet", so let the walk take over.
+  if (stdout.trim() === '') return null;
+
+  const files: FileEntry[] = [];
+  for (const record of stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const [mode = ''] = record.slice(0, tab).split(' ');
+    files.push({ path: record.slice(tab + 1), mode });
+  }
+  return { kind: 'git', files, readFile: reader(root) };
+}
+
+/**
+ * Lists the files on disk, skipping node_modules, .git and whatever the root
+ * .gitignore excludes.
+ */
+export async function walkFileSource(root: string): Promise<FileSource> {
+  const files: FileEntry[] = [];
+  const gitignore = await readFile(path.join(root, '.gitignore'), 'utf8').catch(() => null);
+  const isIgnored = createIgnoreMatcher(gitignore === null ? [] : parseGitignore(gitignore));
+
+  const visit = async (relative: string): Promise<void> => {
+    const entries = await readdir(relative ? path.join(root, relative) : root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (SKIPPED_DIRS.has(entry.name)) continue;
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!isIgnored(child, true)) await visit(child);
+      } else if (!isIgnored(child)) {
+        files.push({ path: child, mode: entry.isSymbolicLink() ? '120000' : '100644' });
+      }
+    }
+  };
+  await visit('');
+
+  return { kind: 'filesystem', files, readFile: reader(root) };
+}
+
+export async function loadFileSource(root: string): Promise<FileSource> {
+  return (await gitFileSource(root)) ?? walkFileSource(root);
+}
+
+/** Reports whether the path exists and is a directory. */
+export async function isDirectory(directory: string): Promise<boolean> {
+  try {
+    return (await lstat(directory)).isDirectory();
+  } catch {
+    return false;
+  }
+}

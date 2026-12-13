@@ -1,0 +1,100 @@
+import type { RuleArea } from './rules.js';
+import { RULES } from './rules.js';
+import type { Diagnostic, LintResult, Severity } from './types.js';
+
+export type Format = 'text' | 'json' | 'github';
+
+export interface ReportOptions {
+  /** Whether to use colors. */
+  color?: boolean;
+  /** Leave out warnings and info findings. */
+  quiet?: boolean;
+}
+
+const SYMBOL: Record<Severity, string> = { error: '✖', warning: '⚠', info: 'ℹ' };
+const COLOR: Record<Severity, string> = { error: '31', warning: '33', info: '36' };
+const AREA_TITLE: Record<RuleArea, string> = {
+  shell: 'Shell commands, in npm scripts and in strings handed to child_process',
+  tree: 'The repository file list',
+  source: 'JavaScript and TypeScript source',
+  ci: 'Continuous integration',
+};
+
+function shown(result: LintResult, options: ReportOptions): Diagnostic[] {
+  return options.quiet ? result.diagnostics.filter((diagnostic) => diagnostic.severity === 'error') : result.diagnostics;
+}
+
+function count(total: number, singular: string, plural = `${singular}s`): string {
+  return `${total} ${total === 1 ? singular : plural}`;
+}
+
+export function formatText(result: LintResult, options: ReportOptions = {}): string {
+  const color = options.color === true;
+  const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+  const diagnostics = shown(result, options);
+  const out: string[] = [];
+
+  for (const diagnostic of diagnostics) {
+    const where = [diagnostic.location.file, diagnostic.location.line, diagnostic.location.column]
+      .filter((part) => part !== undefined)
+      .join(':');
+    const script = diagnostic.location.script === undefined ? '' : `  scripts.${diagnostic.location.script}`;
+    out.push('');
+    out.push(paint('1', where) + paint('2', script));
+    out.push(`  ${paint(COLOR[diagnostic.severity], `${SYMBOL[diagnostic.severity]} ${diagnostic.rule}`)}`);
+    out.push(`    ${diagnostic.message}`);
+    if (diagnostic.evidence) out.push(paint('2', `    ${diagnostic.evidence}`));
+    if (diagnostic.suggestion) out.push(paint('32', `    → ${diagnostic.suggestion}`));
+  }
+
+  out.push('');
+  if (diagnostics.length === 0) {
+    out.push(paint('32', '✔ No problems found') + paint('2', ` (checked ${count(result.filesChecked, 'file')})`));
+  } else {
+    const errors = count(result.counts.error, 'error');
+    const warnings = count(result.counts.warning, 'warning');
+    const infos = count(result.counts.info, 'info');
+    const summary = [errors, warnings, infos].filter((part) => !part.startsWith('0 ')).join(', ');
+    const files = new Set(diagnostics.map((diagnostic) => diagnostic.location.file)).size;
+    out.push(paint(COLOR[diagnostics[0]!.severity], summary) + ` in ${count(files, 'file')} (checked ${count(result.filesChecked, 'file')})`);
+  }
+  if (result.sourceKind === 'filesystem') {
+    out.push(paint('2', 'Not a git repository with staged files, so the directory was scanned instead of the index.'));
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/** Workflow commands that GitHub Actions turns into annotations on the commit or pull request. */
+export function formatGithub(result: LintResult, options: ReportOptions = {}): string {
+  const escapeProperty = (text: string): string => text.replace(/%/g, '%25').replace(/:/g, '%3A').replace(/,/g, '%2C').replace(/\r/g, '').replace(/\n/g, '%0A');
+  const escapeData = (text: string): string => text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+
+  const lines = shown(result, options).map((diagnostic) => {
+    const properties = [`file=${escapeProperty(diagnostic.location.file)}`];
+    if (diagnostic.location.line !== undefined) properties.push(`line=${diagnostic.location.line}`);
+    if (diagnostic.location.column !== undefined) properties.push(`col=${diagnostic.location.column}`);
+    properties.push(`title=${escapeProperty(`winlint: ${diagnostic.rule}`)}`);
+    const script = diagnostic.location.script === undefined ? '' : ` (script "${diagnostic.location.script}")`;
+    const fix = diagnostic.suggestion ? ` Fix: ${diagnostic.suggestion}` : '';
+    const level = diagnostic.severity === 'info' ? 'notice' : diagnostic.severity;
+    return `::${level} ${properties.join(',')}::${escapeData(`${diagnostic.location.file}${script}.${diagnostic.message}${fix}`)}`;
+  });
+  return lines.length === 0 ? '' : `${lines.join('\n')}\n`;
+}
+
+export function formatJson(result: LintResult): string {
+  return `${JSON.stringify(result, null, 2)}\n`;
+}
+
+export function formatRules(): string {
+  const out: string[] = [];
+  const width = Math.max(...RULES.map((rule) => rule.id.length));
+  for (const area of ['shell', 'tree', 'source', 'ci'] as const) {
+    out.push('');
+    out.push(AREA_TITLE[area]);
+    for (const rule of RULES.filter((item) => item.area === area)) {
+      out.push(`  ${rule.id.padEnd(width)}  ${rule.severity.padEnd(7)}  ${rule.description}`);
+    }
+  }
+  return `${out.join('\n').trim()}\n`;
+}

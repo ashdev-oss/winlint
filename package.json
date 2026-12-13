@@ -1,0 +1,61 @@
+{
+  "name": "winlint",
+  "version": "0.1.0",
+  "description": "Lint a Node project for the things that break on Windows: npm scripts, file names, paths and child_process calls.",
+  "license": "MIT",
+  "author": "aishwaryadewangan15-wq",
+  "homepage": "https://github.com/aishwaryadewangan15-wq/winlint#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aishwaryadewangan15-wq/winlint.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aishwaryadewangan15-wq/winlint/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "winlint": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run check && npm run test && npm run build"
+  },
+  "keywords": [
+    "windows",
+    "lint",
+    "linter",
+    "cross-platform",
+    "portability",
+    "npm-scripts",
+    "nodejs",
+    "ci"
+  ],
+  "dependencies": {
+    "@babel/parser": "^7.28.0",
+    "picomatch": "^4.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/picomatch": "^4.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

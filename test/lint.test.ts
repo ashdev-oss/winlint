@@ -1,0 +1,160 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WinlintError } from '../src/config.js';
+import { lint } from '../src/lint.js';
+import type { FileSource, LintOptions } from '../src/types.js';
+
+const run = promisify(execFile);
+const created: string[] = [];
+
+/** Creates a project directory from a map of file names to contents, and stages it in git unless told not to. */
+async function project(files: Record<string, string>, options: { git?: boolean } = {}): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), 'winlint-'));
+  created.push(root);
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(root, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, content);
+  }
+  if (options.git !== false) {
+    await run('git', ['init', '-q'], { cwd: root });
+    await run('git', ['add', '-A'], { cwd: root });
+  }
+  return root;
+}
+
+const rulesIn = async (root: string, options: LintOptions = {}): Promise<string[]> =>
+  (await lint(root, options)).diagnostics.map((diagnostic) => diagnostic.rule);
+
+afterEach(async () => {
+  await Promise.all(created.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe('lint', () => {
+  it('reads the file list from git and lints scripts and source', async () => {
+    const root = await project({
+      'package.json': JSON.stringify({ name: 'demo', scripts: { build: 'tsc', clean: 'rm -rf dist' } }, null, 2),
+      'src/build.js': "import { execSync } from 'child_process';\nexecSync('cp -r a b');\n",
+      'notes.txt': 'not inspected',
+    });
+    const result = await lint(root);
+    expect(result.sourceKind).toBe('git');
+    expect(result.filesChecked).toBe(2);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([
+      ['posix-command', 'package.json'],
+      ['posix-command', 'src/build.js'],
+    ]);
+    expect(result.counts).toEqual({ error: 2, warning: 0, info: 0 });
+  });
+
+  it('scans the directory when there is no git repository', async () => {
+    const root = await project(
+      { 'src/a.js': "const { execSync } = require('child_process');\nexecSync('rm -rf dist');\n" },
+      { git: false },
+    );
+    const result = await lint(root);
+    expect(result.sourceKind).toBe('filesystem');
+    expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+  });
+
+  it('scans the directory when a git repository has nothing staged', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' }, { git: false });
+    await run('git', ['init', '-q'], { cwd: root });
+    const result = await lint(root);
+    expect(result.sourceKind).toBe('filesystem');
+    expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+  });
+
+  it('rejects a path that is not a directory', async () => {
+    await expect(lint(path.join(tmpdir(), 'winlint-does-not-exist'))).rejects.toBeInstanceOf(WinlintError);
+  });
+
+  it('reads ignore patterns and rule levels from .winlintrc.json', async () => {
+    const root = await project({
+      'package.json': '{"scripts":{"clean":"rm -rf dist","docs":"sh docs.sh"}}',
+      '.winlintrc.json': JSON.stringify({ ignore: ['docs/**'], rules: { 'posix-command': 'warning' } }),
+      'docs/x.js': "const { execSync } = require('child_process');\nexecSync('rm -rf dist');\n",
+    });
+    const result = await lint(root);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.severity])).toEqual([
+      ['posix-command', 'warning'],
+      ['posix-command', 'warning'],
+    ]);
+  });
+
+  it('reads the config from the "winlint" key of package.json', async () => {
+    const root = await project({
+      'package.json': JSON.stringify({ name: 'demo', scripts: { clean: 'rm -rf dist' }, winlint: { rules: { 'posix-command': 'off' } } }),
+    });
+    expect(await rulesIn(root)).toEqual([]);
+  });
+
+  it('takes options over the config file', async () => {
+    const root = await project({
+      'package.json': '{"scripts":{"clean":"rm -rf dist"}}',
+      '.winlintrc.json': JSON.stringify({ rules: { 'posix-command': 'off' } }),
+    });
+    expect(await rulesIn(root, { rules: { 'posix-command': 'error' } })).toEqual(['posix-command']);
+  });
+
+  it('silences individual scripts from the config', async () => {
+    const root = await project({
+      'package.json': '{"scripts":{"clean":"rm -rf dist","deploy":"bash deploy.sh && cd ~"}}',
+      '.winlintrc.json': JSON.stringify({ scripts: { clean: 'off', deploy: ['tilde-path'] } }),
+    });
+    expect(await rulesIn(root)).toEqual(['posix-command']);
+  });
+
+  it('rejects an invalid config with a helpful message', async () => {
+    const root = await project({ 'package.json': '{}', '.winlintrc.json': '{"rules":{"nope":"off"}}' });
+    await expect(lint(root)).rejects.toThrow(/no rule named "nope"/);
+  });
+
+  it('rejects a missing config file that was named explicitly', async () => {
+    const root = await project({ 'package.json': '{}' });
+    await expect(lint(root, { configPath: 'missing.json' })).rejects.toThrow(/Config file not found/);
+  });
+
+  it('takes a custom file source, which works for names the current platform cannot create', async () => {
+    const source: FileSource = {
+      kind: 'custom',
+      files: [{ path: 'src/A.js', mode: '100644' }, { path: 'src/a.js', mode: '100644' }, { path: 'aux.txt', mode: '100644' }],
+      readFile: async () => null,
+    };
+    const result = await lint('.', { source });
+    expect(result.sourceKind).toBe('custom');
+    expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['invalid-filename', 'case-collision']);
+  });
+
+  it('checks .sh line endings against .gitattributes', async () => {
+    const bare = await project({ 'scripts/build.sh': '#!/bin/sh\nnpm run build\n' });
+    expect(await rulesIn(bare)).toEqual(['crlf-shell-script']);
+    const guarded = await project({ 'scripts/build.sh': '#!/bin/sh\n', '.gitattributes': '*.sh text eol=lf\n' });
+    expect(await rulesIn(guarded)).toEqual([]);
+  });
+
+  it('suggests a Windows CI runner, as an info finding', async () => {
+    const root = await project({ '.github/workflows/ci.yml': 'jobs:\n  test:\n    runs-on: ubuntu-latest\n' });
+    const result = await lint(root);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.severity])).toEqual([['ci-windows', 'info']]);
+    expect(result.counts).toEqual({ error: 0, warning: 0, info: 1 });
+  });
+
+  it('finds the same problems in a workspace package', async () => {
+    const root = await project({ 'packages/core/package.json': '{"scripts":{"test":"NODE_ENV=test jest"}}' });
+    const result = await lint(root);
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.location.file, diagnostic.rule])).toEqual([
+      ['packages/core/package.json', 'inline-env'],
+    ]);
+  });
+
+  it('applies maxPathLength', async () => {
+    const root = await project({ [`src/${'a'.repeat(80)}.ts`]: '' });
+    expect(await rulesIn(root)).toEqual([]);
+    expect(await rulesIn(root, { maxPathLength: 50 })).toEqual(['long-path']);
+  });
+});

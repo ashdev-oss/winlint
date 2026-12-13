@@ -1,0 +1,97 @@
+/** How serious a finding is. `info` findings never fail the run. */
+export type Severity = 'error' | 'warning' | 'info';
+
+export type RuleLevel = Severity | 'off';
+
+export type RuleId =
+  // Shell commands, in npm scripts and in strings handed to child_process
+  | 'posix-command'
+  | 'missing-on-windows'
+  | 'differs-on-windows'
+  | 'windows-command'
+  | 'shell-script'
+  | 'windows-script'
+  | 'inline-env'
+  | 'shell-substitution'
+  | 'shell-variable'
+  | 'windows-variable'
+  | 'single-quotes'
+  | 'semicolon'
+  | 'background-operator'
+  | 'shell-construct'
+  | 'tilde-path'
+  | 'redirect-dev-null'
+  // The repository's file list
+  | 'case-collision'
+  | 'invalid-filename'
+  | 'long-path'
+  | 'symlink'
+  | 'crlf-shell-script'
+  // JavaScript and TypeScript source
+  | 'spawn-shell'
+  | 'spawn-cmd'
+  | 'posix-path'
+  | 'home-env'
+  | 'path-delimiter'
+  | 'symlink-type'
+  // Continuous integration
+  | 'ci-windows';
+
+export interface Location {
+  /** Path relative to the project root, with forward slashes. */
+  file: string;
+  /** 1-based. */
+  line?: number;
+  /** 1-based. */
+  column?: number;
+  /** Name of the npm script, when the finding is in a package.json script. */
+  script?: string;
+}
+
+export interface Diagnostic {
+  rule: RuleId;
+  severity: Severity;
+  message: string;
+  suggestion?: string;
+  /** The offending text. */
+  evidence?: string;
+  location: Location;
+}
+
+export interface FileEntry {
+  /** Path relative to the root, with forward slashes. */
+  path: string;
+  /** Git mode: 100644, 100755, 120000 (symlink) or 160000 (submodule). Empty when unknown. */
+  mode: string;
+}
+
+export interface FileSource {
+  kind: 'git' | 'filesystem' | 'custom';
+  files: FileEntry[];
+  /** Returns the file's text, or null when it can't be read. */
+  readFile(path: string): Promise<string | null>;
+}
+
+export type RuleOverrides = Partial<Record<RuleId, RuleLevel>>;
+
+export interface LintOptions {
+  /** Path to a config file. Defaults to .winlintrc.json in the root, then to the "winlint" key of package.json. */
+  configPath?: string;
+  /** Globs of files to skip. Merged with the config file. */
+  ignore?: string[];
+  /** Rule levels. Merged over the config file. */
+  rules?: RuleOverrides;
+  /** Flag tracked paths longer than this many characters. Defaults to 200. */
+  maxPathLength?: number;
+  /** Where the file list and contents come from. Defaults to git, falling back to a directory walk. */
+  source?: FileSource;
+}
+
+export interface LintResult {
+  root: string;
+  sourceKind: FileSource['kind'];
+  /** Number of files whose content was inspected. */
+  filesChecked: number;
+  diagnostics: Diagnostic[];
+  counts: Record<Severity, number>;
+}
