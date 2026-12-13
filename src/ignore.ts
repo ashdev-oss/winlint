@@ -33,7 +33,11 @@ function compile(pattern: string): Rule {
   const anchored = body.replace(/\/$/, '').includes('/');
   body = body.replace(/\/$/, '').replace(/^\//, '');
 
-  const candidates = anchored ? [body, `${body}/**`] : [`**/${body}`, `**/${body}/**`];
+  // `src/**` means everything inside src. Unlike in a plain glob, that is not src itself, so a
+  // later `!src/keep.js` can still re-include a file.
+  const inner = body.replace(/\/\*\*$/, '');
+  const stem = inner === body ? body : `${inner}/*`;
+  const candidates = anchored ? [stem, `${stem}/**`] : [`**/${stem}`, `**/${stem}/**`];
   const matchers = candidates.map(glob);
   return { negated, dirOnly, match: (path) => matchers.some((matcher) => matcher(path)) };
 }

@@ -57,6 +57,12 @@ describe('createIgnoreMatcher', () => {
     expect(hits(['docs', '!docs/keep.md'], ['docs/drop.md', 'docs/keep.md'])).toEqual(['docs/drop.md', 'docs/keep.md']);
   });
 
+  it("doesn't let /** cover the folder itself, so a file can be re-included, as in git", () => {
+    expect(hits(['src/**', '!src/a.js'], ['src', 'src/a.js', 'src/b.js', 'src/deep/c.js'])).toEqual(['src/b.js', 'src/deep/c.js']);
+    expect(hits(['**/out/**', '!out/keep.js'], ['out', 'out/keep.js', 'out/drop.js', 'a/out/x.js'])).toEqual(['out/drop.js', 'a/out/x.js']);
+    expect(hits(['src/**'], ['src/a.js', 'src/deep/c.js'])).toEqual(['src/a.js', 'src/deep/c.js']);
+  });
+
   it('matches dotfiles', () => {
     expect(hits(['.cache'], ['.cache/x', 'src/.cache/x'])).toEqual(['.cache/x', 'src/.cache/x']);
   });
