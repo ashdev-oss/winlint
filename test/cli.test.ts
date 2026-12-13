@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parseArgs } from '../src/args.js';
+import { main } from '../src/main.js';
 import { RULES } from '../src/rules.js';
 import { formatGithub, formatJson, formatRules, formatText } from '../src/reporter.js';
 import type { LintResult } from '../src/types.js';
@@ -195,5 +200,109 @@ describe('formatRules', () => {
     expect(text).toContain('posix-command');
     expect(text).toContain('ci-windows');
     expect(text).toContain('The repository file list');
+  });
+});
+
+describe('main', () => {
+  const created: string[] = [];
+
+  /** A stream that keeps what was written to it. */
+  function capture(): { stream: Writable; text: () => string } {
+    let text = '';
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        text += String(chunk);
+        callback();
+      },
+    });
+    return { stream, text: () => text };
+  }
+
+  /** Creates a project directory, without git, from a map of file names to contents. */
+  async function project(files: Record<string, string>): Promise<string> {
+    const root = await mkdtemp(path.join(tmpdir(), 'winlint-cli-'));
+    created.push(root);
+    for (const [name, content] of Object.entries(files)) {
+      const file = path.join(root, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+    return root;
+  }
+
+  async function run(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    const out = capture();
+    const err = capture();
+    const code = await main(argv, { out: out.stream, err: err.stream });
+    return { code, stdout: out.text(), stderr: err.text() };
+  }
+
+  afterEach(async () => {
+    await Promise.all(created.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  });
+
+  it('exits with 0 and reports to stdout when a project is clean', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"build":"tsc"}}' });
+    const result = await run([root]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('✔ No problems found (checked 1 file)');
+    expect(result.stderr).toBe('');
+  });
+
+  it('exits with 1 when there are errors', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' });
+    const result = await run([root]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain('✖ posix-command');
+    expect(result.stdout).toContain('1 error in 1 file (checked 1 file)');
+    expect(result.stderr).toBe('');
+  });
+
+  it('lets warnings through until they pass the limit', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"lint":"eslint . --rule \'no-console: 1\'"}}' });
+    expect((await run([root])).code).toBe(0);
+    expect((await run(['--max-warnings', '1', root])).code).toBe(0);
+    const strict = await run(['--max-warnings', '0', root]);
+    expect(strict.code).toBe(1);
+    expect(strict.stderr).toBe('winlint: 1 warning exceeds the limit of 0.\n');
+    // The limit never turns a warning into an error in the report itself.
+    expect(strict.stdout).toContain('⚠ single-quotes');
+  });
+
+  it('prints JSON and GitHub annotations on stdout, and nothing else', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' });
+    const json = await run([root, '--format', 'json']);
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.stdout).counts).toEqual({ error: 1, warning: 0, info: 0 });
+    expect(json.stderr).toBe('');
+    const github = await run(['--github', root]);
+    expect(github.stdout).toMatch(/^::error file=package\.json,line=1,col=\d+,title=winlint%3A posix-command::/);
+  });
+
+  it('exits with 2 and shows the help on stderr for a usage mistake', async () => {
+    const result = await run(['--nope']);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toMatch(/^winlint: Unknown option "--nope"/);
+    expect(result.stderr).toContain('Usage');
+    expect(result.stdout).toBe('');
+  });
+
+  it('exits with 2 for a missing directory and an invalid config, with a plain message', async () => {
+    const missing = await run([path.join(tmpdir(), 'winlint-does-not-exist')]);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toMatch(/^winlint: Not a directory: /);
+    const root = await project({ 'package.json': '{}', '.winlintrc.json': '{ not json' });
+    const broken = await run([root]);
+    expect(broken.code).toBe(2);
+    expect(broken.stderr).toMatch(/^winlint: .*\.winlintrc\.json isn't valid JSON/);
+    expect(broken.stderr).not.toMatch(/\n\s+at /);
+  });
+
+  it('prints the version and the rules without linting anything', async () => {
+    expect((await run(['--version'])).stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
+    const rules = await run(['--list-rules']);
+    expect(rules.code).toBe(0);
+    expect(rules.stdout).toContain('posix-command');
+    expect((await run(['--help'])).stdout).toContain('Usage');
   });
 });

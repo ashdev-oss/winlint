@@ -44,7 +44,7 @@ npm install
 | `src/rules/ci.ts` | GitHub Actions workflows |
 | `src/lint.ts` | Runs everything, applies the configuration, sorts the findings |
 | `src/reporter.ts` | The text, JSON and GitHub output |
-| `src/args.ts`, `src/cli.ts` | The command line |
+| `src/args.ts`, `src/main.ts`, `src/cli.ts` | The command line: the options, one run, and the entry point |
 
 ## Add a rule
 
