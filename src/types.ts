@@ -92,6 +92,8 @@ export interface LintResult {
   sourceKind: FileSource['kind'];
   /** Number of files whose content was inspected. */
   filesChecked: number;
+  /** Files in the file list that exist but couldn't be read, for example because a permission is missing. */
+  unreadable: number;
   diagnostics: Diagnostic[];
   counts: Record<Severity, number>;
 }

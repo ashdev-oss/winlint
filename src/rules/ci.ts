@@ -1,7 +1,8 @@
 import { diagnostic } from '../diagnostic.js';
 import type { Diagnostic } from '../types.js';
 
-const WINDOWS_RUNNER = /windows-(?:latest|\d{4})/;
+/** GitHub's Windows runners, and the plain `windows` label of a self-hosted one. */
+const WINDOWS_RUNNER = /windows-(?:latest|\d{4})|[[,\s]windows\s*[\],]/;
 
 export function isWorkflow(path: string): boolean {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path);

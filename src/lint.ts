@@ -75,12 +75,17 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const diagnostics: Diagnostic[] = checkTree(files, { maxPathLength, attributes });
   const workflows: { path: string; text: string }[] = [];
   let filesChecked = 0;
+  let unreadable = 0;
 
   for (const file of inspectable) {
     const text = texts.get(file.path);
-    if (text === undefined) continue;
     // A package.json under a test folder is a fixture: its scripts are data, not commands anyone runs.
     if (isPackageJson(file.path) && isTestFile(file.path)) continue;
+    if (text === undefined) {
+      // Listed, but gone from the working tree or not readable.
+      unreadable++;
+      continue;
+    }
     filesChecked++;
     if (isPackageJson(file.path)) diagnostics.push(...checkPackageJson(file.path, text));
     else if (isWorkflow(file.path)) workflows.push({ path: file.path, text });
@@ -112,5 +117,5 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
   for (const diagnostic of kept) counts[diagnostic.severity]++;
 
-  return { root, sourceKind: source.kind, filesChecked, diagnostics: kept, counts };
+  return { root, sourceKind: source.kind, filesChecked, unreadable, diagnostics: kept, counts };
 }

@@ -155,6 +155,7 @@ describe('checkWorkflows', () => {
   it('stays quiet when a workflow names a Windows runner', () => {
     expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: matrix }])).toBeNull();
     expect(checkWorkflows([{ path: '.github/workflows/a.yml', text: linuxOnly }, { path: '.github/workflows/b.yml', text: 'runs-on: windows-2025' }])).toBeNull();
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: 'runs-on: [self-hosted, windows, x64]' }])).toBeNull();
   });
 
   it('reports when no workflow runs on Windows', () => {

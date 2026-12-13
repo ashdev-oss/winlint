@@ -95,6 +95,7 @@ const sample: LintResult = {
   root: '/demo',
   sourceKind: 'git',
   filesChecked: 12,
+  unreadable: 0,
   diagnostics: [
     {
       rule: 'posix-command',

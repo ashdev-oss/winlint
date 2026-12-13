@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WinlintError } from '../src/config.js';
 import { lint } from '../src/lint.js';
+import { formatText } from '../src/reporter.js';
 import type { FileSource, LintOptions } from '../src/types.js';
 
 const run = promisify(execFile);
@@ -197,6 +198,15 @@ describe('lint', () => {
       if (windows) await run('icacls', [locked, '/remove:d', String(process.env.USERNAME)]).catch(() => undefined);
       else await chmod(locked, 0o755);
     }
+  });
+
+  it('says when a listed file could not be read', async () => {
+    const root = await project({ 'package.json': '{}', 'src/gone.js': "execSync('rm -rf dist');\n" });
+    await rm(path.join(root, 'src/gone.js'));
+    const result = await lint(root);
+    expect(result.unreadable).toBe(1);
+    expect(result.filesChecked).toBe(1);
+    expect(formatText(result)).toContain("1 file in the file list couldn't be read, so its contents weren't checked.");
   });
 
   it('leaves fixture packages alone', async () => {

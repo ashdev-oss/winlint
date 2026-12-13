@@ -215,6 +215,8 @@ Options
 
 Add the step to a job that already runs on `ubuntu-latest`. winlint finds Windows problems from any platform.
 
+Lint the repository's root folder in that step. `--format github` names files relative to the folder you pass, and GitHub expects them relative to the repository.
+
 ## How it decides what to lint
 
 - **In a git repository**, winlint lints the files in git's index. That matches what other people get when they clone, and it lets winlint see files that the current platform can't create. Stage new files with `git add` to include them.

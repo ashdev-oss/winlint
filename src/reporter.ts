@@ -76,6 +76,9 @@ export function formatText(result: LintResult, options: ReportOptions = {}): str
   if (result.sourceKind === 'filesystem') {
     out.push(paint('2', 'Not a git repository with staged files, so the directory was scanned instead of the index.'));
   }
+  if (result.unreadable > 0) {
+    out.push(paint('2', `${count(result.unreadable, 'file')} in the file list couldn't be read, so ${result.unreadable === 1 ? 'its' : 'their'} contents weren't checked.`));
+  }
   return `${out.join('\n')}\n`;
 }
 
