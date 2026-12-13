@@ -1,5 +1,8 @@
 # winlint
 
+[![CI](https://github.com/ashdev-oss/winlint/actions/workflows/ci.yml/badge.svg)](https://github.com/ashdev-oss/winlint/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Lint a Node project for the things that break on Windows.**
 
 winlint reads a repository and reports what will fail on a Windows machine: npm scripts that use `rm`, `cp` or `NODE_ENV=test`, files that can't be checked out there, hard-coded `/tmp` paths, `spawn()` calls that can't start `npm`, and more. Every finding comes with a fix.

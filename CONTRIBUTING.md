@@ -17,7 +17,7 @@ False positives matter as much as crashes. If winlint reports something that wor
 winlint needs Node.js 22 or later.
 
 ```sh
-git clone https://github.com/aishwaryadewangan15-wq/winlint
+git clone https://github.com/ashdev-oss/winlint
 cd winlint
 npm install
 ```

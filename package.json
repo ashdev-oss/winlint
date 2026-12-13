@@ -3,14 +3,14 @@
   "version": "0.1.0",
   "description": "Lint a Node project for the things that break on Windows: npm scripts, file names, paths and child_process calls.",
   "license": "MIT",
-  "author": "aishwaryadewangan15-wq",
-  "homepage": "https://github.com/aishwaryadewangan15-wq/winlint#readme",
+  "author": "ashdev-oss",
+  "homepage": "https://github.com/ashdev-oss/winlint#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/aishwaryadewangan15-wq/winlint.git"
+    "url": "git+https://github.com/ashdev-oss/winlint.git"
   },
   "bugs": {
-    "url": "https://github.com/aishwaryadewangan15-wq/winlint/issues"
+    "url": "https://github.com/ashdev-oss/winlint/issues"
   },
   "type": "module",
   "engines": {
