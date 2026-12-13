@@ -71,7 +71,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     rules: {},
     format: 'text',
     quiet: false,
-    color: process.stdout.isTTY === true && process.env.NO_COLOR === undefined,
+    color: process.stdout.isTTY === true && !process.env.NO_COLOR,
     listRules: false,
     help: false,
     version: false,
@@ -86,7 +86,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     if (arg === '--') {
       // Everything after -- is the path, even when it starts with a dash.
       const rest = argv.slice(i + 1);
-      if (rest.length > 1) return { error: 'Takes at most one path.' };
+      if (rest.length > 1 || (rest.length === 1 && positional !== undefined)) return { error: 'Takes at most one path.' };
       positional = rest[0];
       break;
     } else if (arg === '-h') {

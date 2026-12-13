@@ -3,7 +3,7 @@ import { loadConfig, WinlintError } from './config.js';
 import { isDirectory, loadFileSource } from './files.js';
 import { createIgnoreMatcher } from './ignore.js';
 import { collectGitattributes } from './gitattributes.js';
-import { defaultSeverity } from './rules.js';
+import { defaultSeverity, isRuleId, normalizeLevel } from './rules.js';
 import { checkWorkflows, isWorkflow } from './rules/ci.js';
 import { checkPackageJson, isPackageJson } from './rules/scripts.js';
 import { isSourceFile, isTestFile, lintSource } from './rules/source.js';
@@ -29,9 +29,25 @@ async function readAll(source: FileSource, files: readonly string[]): Promise<Ma
   return texts;
 }
 
+/** Checks options that came from code rather than from the command line, where the types can't help. */
+function checkOptions(options: LintOptions): void {
+  if (options.ignore !== undefined && (!Array.isArray(options.ignore) || options.ignore.some((pattern) => typeof pattern !== 'string'))) {
+    throw new WinlintError('options.ignore must be an array of globs.');
+  }
+  const length = options.maxPathLength;
+  if (length !== undefined && (typeof length !== 'number' || !Number.isInteger(length) || length <= 0)) {
+    throw new WinlintError('options.maxPathLength must be a positive whole number.');
+  }
+  for (const [id, level] of Object.entries(options.rules ?? {})) {
+    if (!isRuleId(id)) throw new WinlintError(`options.rules has no rule named "${id}". Run "winlint --list-rules" to see every rule.`);
+    if (!normalizeLevel(level)) throw new WinlintError(`options.rules.${id} must be "error", "warning", "info" or "off".`);
+  }
+}
+
 /** Lints a project. Throws a WinlintError for a missing directory or an invalid config. */
 export async function lint(cwd: string = process.cwd(), options: LintOptions = {}): Promise<LintResult> {
   const root = path.resolve(cwd);
+  checkOptions(options);
   if (!(await isDirectory(root))) {
     throw new WinlintError(`Not a directory: ${root}`);
   }
@@ -44,8 +60,10 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const maxPathLength = options.maxPathLength ?? config.maxPathLength ?? DEFAULT_MAX_PATH_LENGTH;
 
   const inspectable = files.filter((file) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path));
-  // Every .gitattributes counts, because one in a subfolder overrides the root's for the files under it.
-  const attributePaths = files.filter((file) => file.path === '.gitattributes' || file.path.endsWith('/.gitattributes')).map((file) => file.path);
+  // Git reads the root file from the working tree, staged or not, and so does winlint. Files in
+  // subfolders are taken from the file list, because there are only ever a few of them.
+  const tracked = files.filter((file) => file.path.endsWith('/.gitattributes')).map((file) => file.path);
+  const attributePaths = [...new Set(['.gitattributes', ...tracked])];
   const texts = await readAll(source, [...attributePaths, ...inspectable.map((file) => file.path)]);
   const attributes = collectGitattributes(
     attributePaths.flatMap((path) => {

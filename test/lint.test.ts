@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -148,12 +148,55 @@ describe('lint', () => {
     expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['crlf-shell-script', 'scripts/build.sh']]);
   });
 
+  it('reads the root .gitattributes from the working tree, staged or not', async () => {
+    const root = await project({ 'scripts/build.sh': '#!/bin/sh\n' });
+    expect(await rulesIn(root)).toEqual(['crlf-shell-script']);
+    await writeFile(path.join(root, '.gitattributes'), '*.sh text eol=lf\n');
+    expect(await rulesIn(root)).toEqual([]);
+  });
+
+  it('lints a folder reached through a junction or symbolic link', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' }, { git: false });
+    const link = `${root}-link`;
+    created.push(link);
+    await symlink(root, link, 'junction');
+    expect((await lint(link)).diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+  });
+
+  it('rejects options that the command line would have rejected', async () => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' });
+    await expect(lint(root, { rules: { nope: 'off' } } as never)).rejects.toThrow(/no rule named "nope"/);
+    await expect(lint(root, { rules: { 'posix-command': 'bogus' } } as never)).rejects.toThrow(/must be "error", "warning", "info" or "off"/);
+    await expect(lint(root, { ignore: 'src/**' } as never)).rejects.toThrow(/options\.ignore must be an array/);
+    await expect(lint(root, { maxPathLength: 0 })).rejects.toThrow(/positive whole number/);
+  });
+
   it("isn't put off by a byte-order mark in the config or the manifest", async () => {
     const root = await project({
       'package.json': '﻿{"name":"demo","scripts":{"clean":"rm -rf dist"}}',
       '.winlintrc.json': '﻿{"rules":{"posix-command":"off"}}',
     });
     expect(await rulesIn(root)).toEqual([]);
+  });
+
+  it('skips a folder it is not allowed to list, instead of failing the whole run', async (context) => {
+    const root = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}', 'locked/secret.txt': 'x' }, { git: false });
+    const locked = path.join(root, 'locked');
+    const windows = process.platform === 'win32';
+    // Root can read anything, so there is nothing to test there.
+    if (!windows && process.getuid?.() === 0) {
+      context.skip();
+      return;
+    }
+    if (windows) await run('icacls', [locked, '/deny', `${process.env.USERNAME}:(OI)(CI)(RX)`]);
+    else await chmod(locked, 0o000);
+    try {
+      const result = await lint(root);
+      expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+    } finally {
+      if (windows) await run('icacls', [locked, '/remove:d', String(process.env.USERNAME)]).catch(() => undefined);
+      else await chmod(locked, 0o755);
+    }
   });
 
   it('leaves fixture packages alone', async () => {

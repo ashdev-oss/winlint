@@ -34,6 +34,7 @@ describe('parseArgs', () => {
     expect(parse(['--', '--weird'])).toMatchObject({ path: '--weird' });
     expect(parse(['--json', '--', '-'])).toMatchObject({ path: '-', format: 'json' });
     expect(error(['--', 'a', 'b'])).toMatch(/at most one path/);
+    expect(error(['first', '--', 'second'])).toMatch(/at most one path/);
   });
 
   it('reads values given with = or as the next argument', () => {
@@ -161,6 +162,26 @@ describe('formatText', () => {
     expect(formatText(warningFirst, { color: true })).toContain('\x1b[31m1 error, 1 warning, 1 info\x1b[0m in 3 files');
   });
 
+  it("doesn't let control characters in a tracked name reach the terminal", () => {
+    const trapped = {
+      ...sample,
+      diagnostics: [
+        {
+          rule: 'invalid-filename' as const,
+          severity: 'error' as const,
+          message: 'can\'t be checked out',
+          location: { file: 'bad\x1b[31mname\nline.txt' },
+        },
+      ],
+    };
+    const text = formatText(trapped);
+    expect(text).toContain('bad\\x1b[31mname\\x0aline.txt');
+    // The name stays on one line of output, without anything a terminal would act on.
+    expect(text).not.toContain('\x1b');
+    expect(text).not.toContain('\r');
+    expect(text.trimEnd().split('\n')[1]).toBe('bad\\x1b[31mname\\x0aline.txt');
+  });
+
   it('celebrates a clean run', () => {
     const clean = { ...sample, diagnostics: [], counts: { error: 0, warning: 0, info: 0 } };
     expect(formatText(clean)).toContain('✔ No problems found (checked 12 files)');
@@ -258,7 +279,8 @@ describe('main', () => {
     expect(result.stderr).toBe('');
   });
 
-  it('lets warnings through until they pass the limit', async () => {
+  // Three full runs, and starting git is slow on some machines.
+  it('lets warnings through until they pass the limit', { timeout: 20_000 }, async () => {
     const root = await project({ 'package.json': '{"scripts":{"lint":"eslint . --rule \'no-console: 1\'"}}' });
     expect((await run([root])).code).toBe(0);
     expect((await run(['--max-warnings', '1', root])).code).toBe(0);
@@ -296,6 +318,9 @@ describe('main', () => {
     expect(broken.code).toBe(2);
     expect(broken.stderr).toMatch(/^winlint: .*\.winlintrc\.json isn't valid JSON/);
     expect(broken.stderr).not.toMatch(/\n\s+at /);
+    const folder = await run(['--config', root, root]);
+    expect(folder.code).toBe(2);
+    expect(folder.stderr).toMatch(/is a folder, not a config file/);
   });
 
   it('prints the version and the rules without linting anything', async () => {

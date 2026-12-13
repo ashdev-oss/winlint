@@ -266,8 +266,10 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         allowSuperOutsideMethod: true,
       }) as unknown as AstNode;
       break;
-    } catch {
+    } catch (error) {
       // Try the next plugin set, for example Flow for a .js file that isn't plain JavaScript.
+      // Anything but a syntax error, such as running out of stack, would defeat that one too.
+      if (!(error instanceof SyntaxError)) return [];
     }
   }
   if (!program) return [];

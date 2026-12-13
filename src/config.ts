@@ -91,7 +91,11 @@ export function parseConfig(value: unknown, where: string): Config {
 /** Reads the config file, if any. The explicit path is used when given, even if it doesn't exist. */
 export async function loadConfig(root: string, explicit?: string): Promise<{ config: Config; path: string | null }> {
   const file = path.resolve(explicit ?? path.join(root, CONFIG_FILE));
-  const text = await readFile(file, 'utf8').catch(() => null);
+  const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    // Only a missing file means "no config". A file that is there but can't be read is a problem worth hearing about.
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw new WinlintError(error.code === 'EISDIR' ? `${file} is a folder, not a config file.` : `Couldn't read ${file}: ${error.message}`);
+  });
   if (text === null) {
     if (explicit) throw new WinlintError(`Config file not found: ${file}`);
   } else {

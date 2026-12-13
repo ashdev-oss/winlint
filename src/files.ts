@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { withoutByteOrderMark } from './json.js';
@@ -54,7 +54,8 @@ export async function walkFileSource(root: string): Promise<FileSource> {
   const isIgnored = createIgnoreMatcher(gitignore === null ? [] : parseGitignore(gitignore));
 
   const visit = async (relative: string): Promise<void> => {
-    const entries = await readdir(relative ? path.join(root, relative) : root, { withFileTypes: true });
+    // A folder that can't be listed is skipped. Windows has several, such as junctions into system folders.
+    const entries = await readdir(relative ? path.join(root, relative) : root, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (SKIPPED_DIRS.has(entry.name)) continue;
       const child = relative ? `${relative}/${entry.name}` : entry.name;
@@ -74,10 +75,10 @@ export async function loadFileSource(root: string): Promise<FileSource> {
   return (await gitFileSource(root)) ?? walkFileSource(root);
 }
 
-/** Reports whether the path exists and is a directory. */
+/** Reports whether the path exists and is a directory, through a junction or symbolic link too. */
 export async function isDirectory(directory: string): Promise<boolean> {
   try {
-    return (await lstat(directory)).isDirectory();
+    return (await stat(directory)).isDirectory();
   } catch {
     return false;
   }

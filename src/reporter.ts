@@ -28,23 +28,31 @@ function count(total: number, singular: string, plural = `${singular}s`): string
   return `${total} ${total === 1 ? singular : plural}`;
 }
 
+/**
+ * Writes control characters in a visible form. Tracked file names come from the repository, and a
+ * terminal would otherwise carry out an escape sequence hidden in one, or split a name at a line break.
+ */
+export function plainText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]/g, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 export function formatText(result: LintResult, options: ReportOptions = {}): string {
   const color = options.color === true;
-  const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+  const paint = (code: string, text: string): string => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const diagnostics = shown(result, options);
   const out: string[] = [];
 
   for (const diagnostic of diagnostics) {
-    const where = [diagnostic.location.file, diagnostic.location.line, diagnostic.location.column]
-      .filter((part) => part !== undefined)
-      .join(':');
-    const script = diagnostic.location.script === undefined ? '' : `  scripts.${diagnostic.location.script}`;
+    const where = plainText(
+      [diagnostic.location.file, diagnostic.location.line, diagnostic.location.column].filter((part) => part !== undefined).join(':'),
+    );
+    const script = diagnostic.location.script === undefined ? '' : plainText(`  scripts.${diagnostic.location.script}`);
     out.push('');
     out.push(paint('1', where) + paint('2', script));
     out.push(`  ${paint(COLOR[diagnostic.severity], `${SYMBOL[diagnostic.severity]} ${diagnostic.rule}`)}`);
-    out.push(`    ${diagnostic.message}`);
-    if (diagnostic.evidence) out.push(paint('2', `    ${diagnostic.evidence}`));
-    if (diagnostic.suggestion) out.push(paint('32', `    → ${diagnostic.suggestion}`));
+    out.push(`    ${plainText(diagnostic.message)}`);
+    if (diagnostic.evidence) out.push(paint('2', `    ${plainText(diagnostic.evidence)}`));
+    if (diagnostic.suggestion) out.push(paint('32', `    → ${plainText(diagnostic.suggestion)}`));
   }
 
   out.push('');

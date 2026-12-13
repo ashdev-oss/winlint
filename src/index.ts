@@ -3,8 +3,8 @@ export { analyzeScript, parseScript, type ShellContext, type ShellFinding } from
 export { RULES, defaultSeverity, isRuleId, type RuleMeta } from './rules.js';
 export { checkPackageJson } from './rules/scripts.js';
 export { isSourceFile, lintSource } from './rules/source.js';
-export { checkTree, invalidSegment } from './rules/tree.js';
-export { isLfProtected, parseGitattributes } from './gitattributes.js';
+export { checkTree, invalidSegment, type TreeOptions } from './rules/tree.js';
+export { collectGitattributes, isLfProtected, parseGitattributes, type AttributeFiles, type AttrLine } from './gitattributes.js';
 export { checkWorkflows } from './rules/ci.js';
 export { CONFIG_FILE, WinlintError, parseConfig, type Config } from './config.js';
 export { formatGithub, formatJson, formatText, type Format } from './reporter.js';
