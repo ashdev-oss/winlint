@@ -48,15 +48,22 @@ export function formatText(result: LintResult, options: ReportOptions = {}): str
   }
 
   out.push('');
+  // The summary takes its colour from the worst finding, not from the one that happens to sort first.
+  const tone = result.counts.error > 0 ? COLOR.error : result.counts.warning > 0 ? COLOR.warning : COLOR.info;
   if (diagnostics.length === 0) {
-    out.push(paint('32', '✔ No problems found') + paint('2', ` (checked ${count(result.filesChecked, 'file')})`));
+    const checked = paint('2', ` (checked ${count(result.filesChecked, 'file')})`);
+    const hidden = [count(result.counts.warning, 'warning'), count(result.counts.info, 'info finding', 'info findings')]
+      .filter((part) => !part.startsWith('0 '))
+      .join(' and ');
+    // With --quiet, a clean sheet means no errors: warnings and info findings are still hidden from it.
+    out.push(hidden ? paint('32', '✔ No errors') + paint('2', `${checked}; ${hidden} hidden`) : paint('32', '✔ No problems found') + checked);
   } else {
     const errors = count(result.counts.error, 'error');
     const warnings = count(result.counts.warning, 'warning');
     const infos = count(result.counts.info, 'info');
     const summary = [errors, warnings, infos].filter((part) => !part.startsWith('0 ')).join(', ');
     const files = new Set(diagnostics.map((diagnostic) => diagnostic.location.file)).size;
-    out.push(paint(COLOR[diagnostics[0]!.severity], summary) + ` in ${count(files, 'file')} (checked ${count(result.filesChecked, 'file')})`);
+    out.push(paint(tone, summary) + ` in ${count(files, 'file')} (checked ${count(result.filesChecked, 'file')})`);
   }
   if (result.sourceKind === 'filesystem') {
     out.push(paint('2', 'Not a git repository with staged files, so the directory was scanned instead of the index.'));

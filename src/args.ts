@@ -83,7 +83,13 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     let name: string;
     let value: string | undefined;
 
-    if (arg === '-h') {
+    if (arg === '--') {
+      // Everything after -- is the path, even when it starts with a dash.
+      const rest = argv.slice(i + 1);
+      if (rest.length > 1) return { error: 'Takes at most one path.' };
+      positional = rest[0];
+      break;
+    } else if (arg === '-h') {
       name = 'help';
     } else if (arg === '-v') {
       name = 'version';

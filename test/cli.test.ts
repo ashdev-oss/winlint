@@ -25,6 +25,12 @@ describe('parseArgs', () => {
     expect(parse(['--quiet', 'src'])).toMatchObject({ path: 'src', quiet: true });
   });
 
+  it('takes everything after -- as the path', () => {
+    expect(parse(['--', '--weird'])).toMatchObject({ path: '--weird' });
+    expect(parse(['--json', '--', '-'])).toMatchObject({ path: '-', format: 'json' });
+    expect(error(['--', 'a', 'b'])).toMatch(/at most one path/);
+  });
+
   it('reads values given with = or as the next argument', () => {
     expect(
       parse([
@@ -121,6 +127,33 @@ describe('formatText', () => {
 
   it('keeps quiet about everything but errors', () => {
     expect(formatText(sample, { quiet: true })).not.toContain('ci-windows');
+  });
+
+  it('says so when quiet mode hides findings, instead of claiming a clean run', () => {
+    const warnings = {
+      ...sample,
+      diagnostics: [
+        { rule: 'symlink' as const, severity: 'warning' as const, message: 'is a symlink', location: { file: 'docs' } },
+        { rule: 'ci-windows' as const, severity: 'info' as const, message: 'no Windows runner', location: { file: '.github/workflows/ci.yml' } },
+      ],
+      counts: { error: 0, warning: 1, info: 1 },
+    };
+    const text = formatText(warnings, { quiet: true });
+    expect(text).toContain('✔ No errors (checked 12 files); 1 warning and 1 info finding hidden');
+    expect(text).not.toContain('No problems found');
+    expect(formatText({ ...warnings, counts: { error: 0, warning: 3, info: 0 } }, { quiet: true })).toContain('; 3 warnings hidden');
+  });
+
+  it('colors the summary by the worst finding, not the first', () => {
+    const warningFirst = {
+      ...sample,
+      diagnostics: [
+        { rule: 'symlink' as const, severity: 'warning' as const, message: 'is a symlink', location: { file: 'aaa' } },
+        ...sample.diagnostics,
+      ],
+      counts: { error: 1, warning: 1, info: 1 },
+    };
+    expect(formatText(warningFirst, { color: true })).toContain('\x1b[31m1 error, 1 warning, 1 info\x1b[0m in 3 files');
   });
 
   it('celebrates a clean run', () => {
