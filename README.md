@@ -11,6 +11,16 @@ It runs on every platform and it never executes your code, so maintainers on mac
 
 ## Quick start
 
+> **Not on npm yet.** The first release is waiting to be published, so the two commands below won't work until then. To try winlint now, run it from a clone:
+>
+> ```sh
+> git clone https://github.com/ashdev-oss/winlint
+> cd winlint
+> npm install
+> npm run build
+> node dist/cli.js /path/to/your/project
+> ```
+
 ```sh
 npx winlint .
 ```
