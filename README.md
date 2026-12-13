@@ -59,7 +59,7 @@ In a run over 18 popular open-source projects, 14 had at least one error. A few 
 | --- | --- |
 | NestJS | `prepublishOnly` runs `pbcopy`, which only exists on macOS |
 | drizzle-orm | `rm -f package.tgz`, `mv *.tgz package.tgz` and `(cd dist && …)` grouping in package scripts |
-| SvelteKit, Vite, Vitest | `DEV=true playwright test`. Inline variables don't work in cmd.exe |
+| SvelteKit, Vite, Vitest, Astro | Inline variables in npm scripts, such as `DEV=true playwright test`. cmd.exe ignores them |
 | pm2 | `process.env.HOME` in 20 places. It is undefined on Windows |
 | rollup | 19 tracked symlinks, which Windows checks out as text files without Developer Mode |
 
