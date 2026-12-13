@@ -156,6 +156,39 @@ describe('analyzeScript: shell syntax', () => {
     expect(rules('echo %APPDATA%')).toEqual(['windows-variable']);
   });
 
+  it.each(["date +%Y-%m-%d", "printf '%s\\n' hello", 'echo 50%-60%', "node -e \"console.log('%d', 1)\"", 'npx cowsay 100%'])(
+    "doesn't mistake the % in %j for a Windows variable",
+    (script) => {
+      expect(rules(script)).not.toContain('windows-variable');
+    },
+  );
+
+  it("doesn't take a $ that starts no variable for one", () => {
+    expect(rules('eslint --ignore "\\.test\\.(ts|js)$"')).toEqual([]);
+    // Inside double quotes a backslash only escapes the next character, so "\." reaches the tool as ".".
+    expect(words('eslint --ignore "\\.ts$/" x')).toEqual(['eslint', '--ignore', '.ts$/', 'x']);
+    expect(rules('echo $/')).toEqual([]);
+    expect(rules('echo "$1"')).toEqual(['shell-variable']);
+    expect(rules('echo "$HOME"')).toEqual(['shell-variable']);
+  });
+
+  it("doesn't judge find without arguments to go on", () => {
+    expect(rules('find')).toEqual([]);
+    expect(rules('find . -name x')).toEqual(['differs-on-windows']);
+  });
+
+  it('reports a line break, after which cmd.exe drops the rest of the script', () => {
+    const findings = analyzeScript('echo one\necho two', { where: WHERE });
+    expect(findings.map((finding) => finding.rule)).toEqual(['semicolon']);
+    expect(findings[0]?.message).toMatch(/line break/);
+    expect(findings[0]?.evidence).toBe('echo one ⏎ echo two');
+    expect(rules('echo one\n')).toEqual([]);
+  });
+
+  it('flags timing a command, which cmd.exe cannot do', () => {
+    expect(rules('time npm run build')).toEqual(['shell-construct']);
+  });
+
   it('flags single quotes', () => {
     expect(rules("node -e 'console.log(1)'")).toEqual(['single-quotes']);
   });

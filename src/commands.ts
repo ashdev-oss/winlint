@@ -166,8 +166,9 @@ export const COMMANDS: ReadonlyMap<string, CommandInfo> = new Map<string, Comman
     {
       fix: 'Use a glob library (fast-glob, globby) or the Node fs API.',
       note: 'Windows ships a different "find" (a text-search tool), so POSIX "find" arguments fail there.',
-      // Windows "find" takes a quoted string first, as in find "text" file.txt.
-      check: (args, quoted) => !(quoted[0] === true && !args.some((arg) => arg.startsWith('-'))),
+      // Windows "find" takes a quoted string first, as in find "text" file.txt. Without arguments to
+      // go on, there is nothing to say.
+      check: (args, quoted) => args.length > 0 && !(quoted[0] === true && !args.some((arg) => arg.startsWith('-'))),
     },
   ],
   [

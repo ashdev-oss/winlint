@@ -36,6 +36,8 @@ export interface ParsedScript {
   commands: SimpleCommand[];
   substitutions: number;
   semicolons: number;
+  /** Line breaks that have another command after them. */
+  newlines: number;
   backgrounds: number;
   bashRedirects: number;
   comments: number;
@@ -124,6 +126,12 @@ function skipVariable(script: string, dollar: number): number {
   return dollar + 2;
 }
 
+/** Whether the `$` at `dollar` starts a variable or a special parameter, rather than being an ordinary character. */
+function startsVariable(script: string, dollar: number): boolean {
+  const next = script[dollar + 1];
+  return next !== undefined && /[A-Za-z0-9_{(@*#?!-]/.test(next);
+}
+
 function readWord(script: string, start: number): Token & { type: 'word' } {
   const length = script.length;
   let i = start;
@@ -160,7 +168,7 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
           i = skipBalanced(script, i + 1);
           hasSubstitution = true;
           value += '…';
-        } else if (inner === '$') {
+        } else if (inner === '$' && startsVariable(script, i)) {
           i = skipVariable(script, i);
           hasVariable = true;
           value += '…';
@@ -179,7 +187,7 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
       i = skipBalanced(script, i + 1);
       hasSubstitution = true;
       value += '…';
-    } else if (char === '$') {
+    } else if (char === '$' && startsVariable(script, i)) {
       i = skipVariable(script, i);
       hasVariable = true;
       value += '…';
@@ -189,7 +197,8 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
     } else if (char === '%') {
       const close = script.indexOf('%', i + 1);
       const body = close === -1 ? '' : script.slice(i + 1, close);
-      if (body !== '' && !/\s/.test(body)) {
+      // %VAR% holds a name. Anything else between two %, such as printf's %s or a date's %Y, is ordinary text.
+      if (/^\w+$/.test(body) && /[A-Za-z]/.test(body)) {
         hasWindowsVariable = true;
         value += script.slice(i, close + 1);
         i = close + 1;
@@ -255,6 +264,7 @@ export function parseScript(script: string): ParsedScript {
     commands: [],
     substitutions: 0,
     semicolons: 0,
+    newlines: 0,
     backgrounds: 0,
     bashRedirects: 0,
     comments: 0,
@@ -263,6 +273,7 @@ export function parseScript(script: string): ParsedScript {
   let words: Word[] = [];
   let redirects: Redirect[] = [];
   let start = -1;
+  let pendingNewlines = 0;
 
   const flush = (end: number, terminator: string): void => {
     if (start === -1) return;
@@ -274,21 +285,26 @@ export function parseScript(script: string): ParsedScript {
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token.type === 'word') {
+    if (token.type === 'word' || token.type === 'redirect') {
+      // A line break matters only when another command follows it.
+      parsed.newlines += pendingNewlines;
+      pendingNewlines = 0;
       if (start === -1) start = token.start;
-      if (token.hasSubstitution) parsed.substitutions++;
-      words.push(token);
-    } else if (token.type === 'redirect') {
-      if (start === -1) start = token.start;
-      if (token.value.startsWith('&') || /^\d*>&$/.test(token.value)) parsed.bashRedirects++;
-      const target = tokens[i + 1];
-      redirects.push({ op: token.value, target: target && target.type === 'word' ? target.value : '' });
-      if (target && target.type === 'word') i++;
+      if (token.type === 'word') {
+        if (token.hasSubstitution) parsed.substitutions++;
+        words.push(token);
+      } else {
+        if (token.value.startsWith('&') || /^\d*>&$/.test(token.value)) parsed.bashRedirects++;
+        const target = tokens[i + 1];
+        redirects.push({ op: token.value, target: target && target.type === 'word' ? target.value : '' });
+        if (target && target.type === 'word') i++;
+      }
     } else if (token.type === 'comment') {
       parsed.comments++;
     } else {
       if (token.value === '(') parsed.subshells++;
-      if (token.value === ';' || token.value === '\n') parsed.semicolons++;
+      if (token.value === ';') parsed.semicolons++;
+      if (token.value === '\n') pendingNewlines++;
       if (token.value === '&') parsed.backgrounds++;
       flush(token.start, token.value);
     }
@@ -318,6 +334,14 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
       const { args, quoted } = argsOf(i);
       const problem = commandProblem(value, args, context.where, quoted);
       if (problem) push(problem.rule, problem.message, problem.suggestion, command.raw);
+      if (value === 'time') {
+        push(
+          'shell-construct',
+          'Prefixing a command with `time` is shell syntax that cmd.exe lacks. Its own `time` asks for a new time to be typed, so the command never runs.',
+          'Drop `time`, or time the step in a Node script.',
+          command.raw,
+        );
+      }
       if (value === 'env') envHandled = true;
       i++;
     } else if (CROSS_ENV.has(value)) {
@@ -412,6 +436,14 @@ export function analyzeScript(script: string, context: ShellContext): ShellFindi
   }
   if (parsed.semicolons > 0) {
     push('semicolon', "`;` doesn't separate commands in cmd.exe.", 'Join commands with &&, or split them into separate scripts.', script);
+  }
+  if (parsed.newlines > 0) {
+    push(
+      'semicolon',
+      "A line break doesn't start a new command in cmd.exe: only the first line runs, and the rest is dropped.",
+      'Join commands with &&, or split them into separate scripts.',
+      script.replace(/\r?\n/g, ' ⏎ '),
+    );
   }
   if (parsed.backgrounds > 0) {
     push(
