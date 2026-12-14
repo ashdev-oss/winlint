@@ -66,7 +66,7 @@ package.json:54:5  scripts.clean
 2 errors, 1 warning in 2 files (checked 70 files)
 ```
 
-In a run over 18 popular open-source projects, 14 had at least one error. A few of the findings:
+In a run over 17 popular open-source projects, 13 had at least one error. A few of the findings:
 
 | Project | What winlint found |
 | --- | --- |
@@ -74,7 +74,7 @@ In a run over 18 popular open-source projects, 14 had at least one error. A few 
 | drizzle-orm | `rm -f package.tgz`, `mv *.tgz package.tgz` and `(cd dist && …)` grouping in package scripts |
 | Vite, Vitest, Astro | Inline variables in npm scripts, such as `CI=true pnpm test:ci`. cmd.exe ignores them |
 | SvelteKit | `spawnSync('pnpm', ['build'])` in 5 tests. Node refuses to start `pnpm` on Windows without a shell |
-| pm2 | `process.env.HOME` in 5 places. It is undefined on Windows |
+| pm2 | `process.env.HOME` in 6 places. It is undefined on Windows |
 | rollup | 19 tracked symlinks, which Windows checks out as text files without Developer Mode |
 
 ## What it checks
