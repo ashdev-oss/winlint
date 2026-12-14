@@ -94,6 +94,76 @@ describe('lintSource: spawn and execFile', () => {
     expect(lint(code("import { spawn } from 'child_process';", "spawn('npm', options);", "spawn('npm', args);"))).toEqual([]);
     expect(lint(code("import { spawn } from 'child_process';", "spawn('rm', options);"))).toEqual(['posix-command']);
   });
+
+  it('still reports a shim when a third argument rules the options out of the second place', () => {
+    expect(lint(code("import { execFileSync } from 'child_process';", "execFileSync('npm', args, { encoding: 'utf8' });"))).toEqual(['spawn-cmd']);
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('node_modules/.bin/tsc', args, { cwd });"))).toEqual(['spawn-cmd']);
+  });
+
+  it("stays out when the options or the shell value isn't written out in the call", () => {
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('npm', ['install'], options);", "spawn('npm', ['install'], { shell: isWindows });", "spawn('pnpm', ['install'], { shell: process.env.ComSpec });"))).toEqual([]);
+    expect(lint(code("import { spawn } from 'child_process';", "spawn('npm', ['install'], { shell: false });"))).toEqual(['spawn-cmd']);
+  });
+});
+
+describe('lintSource: what a second review found', () => {
+  it('parses files that use decorators', () => {
+    const nest = code("import { execSync } from 'child_process';", '@Injectable()', 'export class BuildService {', "  clean(): void { execSync('rm -rf dist'); }", '}');
+    expect(lint(nest, 'src/build.service.ts')).toEqual(['posix-command']);
+    expect(lint(nest.replace('@Injectable()', '@Injectable() @Log()'), 'src/build.ts')).toEqual(['posix-command']);
+    const lit = code("import { execSync } from 'child_process';", 'class Card extends HTMLElement {', "  connectedCallback() { execSync('rm -rf dist'); }", '}', 'customElements.define("x", Card);');
+    expect(lint(lit, 'src/card.js')).toEqual(['posix-command']);
+  });
+
+  it('lets a disable-line comment cover its own line only', () => {
+    const sameLine = lintSource('src/a.ts', code('const a = process.env.HOME; // winlint-disable-line', 'const b = process.env.HOME;'));
+    expect(sameLine.map((diagnostic) => diagnostic.location.line)).toEqual([2]);
+    const nextLine = lintSource('src/a.ts', code('const a = process.env.HOME; // winlint-disable-next-line', 'const b = process.env.HOME;'));
+    expect(nextLine.map((diagnostic) => diagnostic.location.line)).toEqual([1]);
+  });
+
+  it('leaves symlink and PATH code alone behind a platform check', () => {
+    expect(lint(code("import fs from 'node:fs';", "if (process.platform !== 'win32') fs.symlinkSync(target, link);", "if (process.platform !== 'win32') dirs = process.env.PATH.split(':');"))).toEqual([]);
+  });
+
+  it('reports fs.symlink(target, link, callback), which has no type either', () => {
+    expect(lint(code("import fs from 'node:fs';", 'fs.symlink(target, link, (error) => { if (error) throw error; });'))).toEqual(['symlink-type']);
+  });
+
+  it("doesn't take a sentence, or a lone ~/ prefix, for a path", () => {
+    expect(lint(code("const message = '/etc/logrotate.d does not exist on this system';"))).toEqual([]);
+    expect(lint(code("if (p.startsWith('~/')) return join(home, p.slice(2));"))).toEqual([]);
+    expect(lint(code("const config = '~/config.json';"))).toEqual(['posix-path']);
+  });
+
+  it('leaves a path alone under a key that names another platform', () => {
+    expect(
+      lint(code('const executables = {', "  win32: () => [path.win32.join(dir, 'pwsh.exe')],", "  darwin: () => ['/usr/local/microsoft/powershell/7/pwsh'],", "  linux: () => ['/opt/microsoft/powershell/7/pwsh'],", '};')),
+    ).toEqual([]);
+  });
+
+  it('judges HOME by whether the code copes with it being undefined', () => {
+    const handled = [
+      "import os from 'node:os';",
+      'const { HOME = os.homedir() } = process.env;',
+      'process.env.HOME && console.log(process.env.HOME.length);',
+      "process.env.HOME = 'somewhere';",
+      'delete process.env.HOME;',
+      "const fallback = opts.home || path.join(process.env.USERPROFILE, '.app');",
+    ];
+    expect(lint(code(...handled))).toEqual([]);
+    // `PM2_HOME || path.join(HOME, '.pm2')` reaches HOME on Windows whenever PM2_HOME is unset.
+    expect(lint(code("const home = opts.home || path.join(process.env.HOME, '.pm2');"))).toEqual(['home-env']);
+    expect(lint(code('const other = process.env.HOME && other;'))).toEqual([]);
+  });
+
+  it('reads a command built from a string and a variable, and a function taken off require', () => {
+    expect(lint(code("import { execSync } from 'child_process';", "execSync('cat ' + file);"))).toEqual(['posix-command']);
+    expect(lint(code("import { exec } from 'child_process';", "exec('cd ' + repo + ';' + command);"))).toEqual(['semicolon']);
+    expect(lint(code("const execSync = require('child_process').execSync;", "execSync('rm -rf dist');"), 'src/build.js')).toEqual(['posix-command']);
+    // The command still has to start with something known.
+    expect(lint(code("import { execSync } from 'child_process';", 'execSync(command);', 'execSync(prefix + " rm -rf dist");'))).toEqual([]);
+  });
 });
 
 describe('lintSource: paths and environment', () => {

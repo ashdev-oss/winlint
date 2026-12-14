@@ -25,19 +25,22 @@ interface Bindings {
   namespaces: Map<string, string>;
 }
 
-/** The `shell` option of a child_process call. */
-type ShellOption = true | string | 'decided per platform' | undefined;
+/** The `shell` option of a child_process call. `unknown` when its value isn't written out in the call. */
+type ShellOption = true | string | 'decided per platform' | 'unknown' | undefined;
 
-/** Plugin sets to try, in order, for each file extension. */
+const JS: ParserOptions['plugins'][] = [['jsx'], ['decorators-legacy', 'jsx'], ['flow', 'jsx']];
+const TS: ParserOptions['plugins'][] = [['typescript'], ['typescript', 'decorators-legacy'], ['typescript', 'decorators']];
+const TSX: ParserOptions['plugins'][] = [['typescript', 'jsx'], ['typescript', 'jsx', 'decorators-legacy'], ['typescript', 'jsx', 'decorators']];
+/** Plugin sets to try, in order, for each file extension. A file with decorators needs its own set. */
 const PLUGINS: Record<string, ParserOptions['plugins'][]> = {
-  '.js': [['jsx'], ['flow', 'jsx']],
-  '.mjs': [['jsx'], ['flow', 'jsx']],
-  '.cjs': [['jsx'], ['flow', 'jsx']],
-  '.jsx': [['jsx']],
-  '.ts': [['typescript']],
-  '.mts': [['typescript']],
-  '.cts': [['typescript']],
-  '.tsx': [['typescript', 'jsx']],
+  '.js': JS,
+  '.mjs': JS,
+  '.cjs': JS,
+  '.jsx': [['jsx'], ['decorators-legacy', 'jsx']],
+  '.ts': TS,
+  '.mts': TS,
+  '.cts': TS,
+  '.tsx': TSX,
 };
 
 const TEST_FOLDER =
@@ -51,6 +54,8 @@ const MAYBE_FINDING =
   /['"`](?:node:)?(?:child_process|fs(?:\/promises)?)['"`]|['"`]\/(?:tmp|var|dev|usr|bin|sbin|etc|opt|proc|sys|root)(?:\/|['"`])|['"`]~\/|process\s*\.\s*env\s*(?:\.\s*PATH\b|\[\s*['"]PATH['"])/i;
 /** Names that are written in capitals and so are matched case by case. */
 const MAYBE_FINDING_NAMED = /\bHOME\b/;
+/** An object key that names a platform, as written or quoted: `{ linux: …, win32: … }`. */
+const PLATFORM_KEY = /^(?:'|")?(?:linux|mac|macos|darwin|win32|windows|posix|unix|freebsd|openbsd|aix|sunos)(?:'|")?$/i;
 /** Names a condition uses when it tells platforms apart: process.platform, isWindows, os.platform()… */
 const PLATFORM_MENTION =
   /platform|win32|\bwindows\b|[a-z_.](?:win32|win|windows|linux|mac|darwin|posix|unix)\b|\b(?:linux|darwin|macos|mac|posix|unix)\b/i;
@@ -204,9 +209,14 @@ function staticString(expression: AstNode | null | undefined): { text: string; d
       let dynamic = false;
       for (const part of [first, ...rest.reverse()]) {
         const piece = staticString(part);
-        if (!piece) return null;
-        text += piece.text;
-        dynamic = dynamic || piece.dynamic;
+        if (piece) {
+          text += piece.text;
+          dynamic = dynamic || piece.dynamic;
+        } else {
+          // A part that isn't a string, such as `file` in 'cat ' + file, can be anything, like ${…} in a template.
+          text += '…';
+          dynamic = true;
+        }
       }
       return { text, dynamic };
     }
@@ -233,10 +243,12 @@ function shellOption(expression: AstNode | null | undefined, text: string): Shel
   for (const property of node.properties ?? []) {
     if (property.type !== 'ObjectProperty' || propertyName(property.key, property.computed === true) !== 'shell') continue;
     const value = unwrap(property.value);
-    if (value?.type === 'BooleanLiteral' && value.value === true) return true;
+    if (value?.type === 'BooleanLiteral') return value.value === true ? true : undefined;
     if (value?.type === 'StringLiteral') return String(value.value);
     // `shell: process.platform === 'win32'` leaves the decision to the code, so we stay out of it.
     if (value && /platform/i.test(text.slice(value.start, value.end))) return 'decided per platform';
+    // `shell: isWindows` or `shell: process.env.ComSpec` comes to the same thing through a variable.
+    return 'unknown';
   }
   return undefined;
 }
@@ -328,7 +340,12 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         return;
       }
       const required = requireModule(node.init);
-      if (required === null) return;
+      if (required === null) {
+        // `const execSync = require('child_process').execSync`
+        const member = resolveCallee(node.init, bindings);
+        if (member && node.id?.type === 'Identifier') bindings.named.set(node.id.name, member);
+        return;
+      }
       const module = normalizeModule(required);
       if (node.id?.type === 'Identifier') {
         bindings.namespaces.set(node.id.name, module);
@@ -346,12 +363,13 @@ export function lintSource(path: string, text: string): Diagnostic[] {
   const leaveAlone = isTestFile(path) || isForOtherPlatform(path);
   const lines = text.split(/\r?\n/);
   const disabledOn = (line: number, rule: string): boolean => {
-    // The line before the finding, then the line of the finding itself.
-    return [lines[line - 2], lines[line - 1]].some((source) => {
+    const silenced = (source: string | undefined, kind: RegExp): boolean => {
       if (!source) return false;
-      const match = /winlint-disable-(?:next-)?line\b\s*([^\n*]*)/.exec(source);
-      return match !== null && (match[1]!.trim() === '' || match[1]!.split(/[\s,]+/).includes(rule));
-    });
+      const match = /winlint-disable-(next-)?line\b\s*([^\n*]*)/.exec(source);
+      return match !== null && kind.test(match[1] ?? '') && (match[2]!.trim() === '' || match[2]!.split(/[\s,]+/).includes(rule));
+    };
+    // A `disable-next-line` comment on the line before, or a `disable-line` comment on the finding's own line.
+    return silenced(lines[line - 2], /^next-$/) || silenced(lines[line - 1], /^$/);
   };
 
   const diagnostics: Diagnostic[] = [];
@@ -388,7 +406,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
    * mentions the platform anywhere.
    */
   const platformGuarded = (node: AstNode): boolean => {
-    for (let parent = parents.get(node) ?? null; parent; parent = parents.get(parent) ?? null) {
+    for (let child = node, parent = parents.get(node) ?? null; parent; child = parent, parent = parents.get(parent) ?? null) {
       const condition =
         parent.type === 'IfStatement' || parent.type === 'ConditionalExpression'
           ? parent.test
@@ -398,6 +416,10 @@ export function lintSource(path: string, text: string): Diagnostic[] {
               ? parent.discriminant
               : undefined;
       if (mentions(condition)) return true;
+      // `{ linux: () => ['/usr/bin/x'], win32: () => […] }`: the key says which platform the value is for.
+      if ((parent.type === 'ObjectProperty' || parent.type === 'ObjectMethod') && parent.key !== child && PLATFORM_KEY.test(slice(parent.key))) {
+        return true;
+      }
       // `test.runIf(isWindows)(() => { … })` and `it.skipIf(!isMac)(…)`
       if (
         (parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression') &&
@@ -413,22 +435,30 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     return false;
   };
 
+  const mentionsHome = (part: unknown): boolean => isNode(part) && /\bHOME\b/.test(slice(part));
+
   /**
    * True when the code around a `process.env.HOME` copes with it being
-   * undefined: a `||` or `??` fallback, or a condition that tests it.
+   * undefined: a `||` or `??` fallback, or a condition that tests it. Setting
+   * or deleting it doesn't depend on it either.
    */
   const homeIsHandled = (node: AstNode): boolean => {
+    // True while nothing but wrappers and member accesses stand between the reference and its parent.
+    let direct = true;
     for (let child = node, parent = parents.get(node) ?? null; parent; child = parent, parent = parents.get(parent) ?? null) {
       // Wrappers and member accesses keep referring to the same value.
       if (UNWRAPPER.has(parent.type)) continue;
       if ((parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') && parent.object === child) continue;
+      if ((parent.type === 'AssignmentExpression' && parent.left === child) || parent.type === 'UnaryExpression') return true;
       if (parent.type === 'LogicalExpression') {
-        if (parent.operator === '||' || parent.operator === '??') return true;
-        continue;
+        // `HOME || fallback` and `HOME ?? fallback` cope with it. A `||` around a larger expression, such as
+        // `PM2_HOME || path.join(HOME, '.pm2')`, says nothing about HOME.
+        if (direct && (parent.operator === '||' || parent.operator === '??')) return true;
+        // `process.env.HOME && …` tests it first.
+        if (parent.operator === '&&' && mentionsHome(parent.left)) return true;
       }
-      if ((parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') && isNode(parent.test) && /\bHOME\b/.test(slice(parent.test))) {
-        return true;
-      }
+      direct = false;
+      if ((parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') && mentionsHome(parent.test)) return true;
     }
     return false;
   };
@@ -452,14 +482,18 @@ export function lintSource(path: string, text: string): Diagnostic[] {
   const checkSpawner = (node: AstNode, name: string): void => {
     const file = staticString(node.arguments?.[0]);
     if (!file) return;
-    // The options can also be the second argument, as in spawn(command, options).
+    // The options can also be the second argument, as in spawn(command, options). With a third
+    // argument present they can't be, whatever the second one is.
     const second = node.arguments?.[1];
+    const third = node.arguments?.[2];
     const optionsSecond = unwrap(second)?.type === 'ObjectExpression';
-    // A variable there could be either, so the call is left alone where they differ.
-    const unclear = second !== undefined && !optionsSecond && unwrap(second)?.type !== 'ArrayExpression';
+    const unclear = third === undefined && second !== undefined && !optionsSecond && unwrap(second)?.type !== 'ArrayExpression';
     const args = second === undefined || optionsSecond || unclear ? [] : (staticArray(second) ?? []);
-    const shell = unclear ? undefined : shellOption(optionsSecond ? second : node.arguments?.[2], text);
-    if (shell === 'decided per platform') return;
+    const optionsNode = optionsSecond ? second : third;
+    // An options object that isn't written out in the call could hold anything.
+    const optionsUnknown = optionsNode !== undefined && unwrap(optionsNode)?.type !== 'ObjectExpression';
+    const shell = optionsUnknown ? 'unknown' : unclear ? undefined : shellOption(optionsNode, text);
+    if (shell === 'decided per platform' || shell === 'unknown') return;
     const guarded = platformGuarded(node);
 
     if (!guarded) {
@@ -498,8 +532,16 @@ export function lintSource(path: string, text: string): Diagnostic[] {
 
     if (node.type === 'StringLiteral' || (node.type === 'TemplateElement' && parent?.quasis?.[0] === node)) {
       const value: unknown = node.type === 'StringLiteral' ? node.value : node.value?.cooked;
-      // A string with a * in it is a pattern, not a path.
-      if (!leaveAlone && typeof value === 'string' && POSIX_PATH.test(value) && !value.includes('*') && !isModuleSpecifier(node, parent) && !platformGuarded(node)) {
+      // A string with a * or a space in it is a pattern or a sentence, not a path, and a lone "~/" is a prefix being tested.
+      if (
+        !leaveAlone &&
+        typeof value === 'string' &&
+        POSIX_PATH.test(value) &&
+        value !== '~/' &&
+        !/[*\s]/.test(value) &&
+        !isModuleSpecifier(node, parent) &&
+        !platformGuarded(node)
+      ) {
         report('posix-path', `"${clip(value, 60)}" is a POSIX path that Windows doesn't have.`, node, 'Use os.tmpdir() and the other os and path helpers.');
       }
       return;
@@ -509,7 +551,9 @@ export function lintSource(path: string, text: string): Diagnostic[] {
       // `const { HOME } = process.env`
       if (parent?.type === 'VariableDeclarator' && isProcessEnv(unwrap(parent.init))) {
         for (const property of node.properties ?? []) {
-          if (property.type === 'ObjectProperty' && propertyName(property.key, property.computed === true) === 'HOME' && !platformGuarded(node)) {
+          // `const { HOME = os.homedir() } = process.env` copes with it being undefined.
+          const fallsBack = property.type === 'ObjectProperty' && property.value?.type === 'AssignmentPattern';
+          if (!fallsBack && property.type === 'ObjectProperty' && propertyName(property.key, property.computed === true) === 'HOME' && !platformGuarded(node)) {
             report('home-env', 'process.env.HOME is undefined on Windows.', property, 'Use os.homedir().');
           }
         }
@@ -540,7 +584,8 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         ['split', 'join'].includes(propertyName(callee.property, callee.computed === true) ?? '') &&
         first?.type === 'StringLiteral' &&
         first.value === ':' &&
-        PATH_ON_ENV.test(slice(object))
+        PATH_ON_ENV.test(slice(object)) &&
+        !platformGuarded(node)
       ) {
         report('path-delimiter', "process.env.PATH is split with ':', but Windows separates PATH entries with ';'.", node, 'Use path.delimiter.');
         return;
@@ -560,7 +605,9 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     } else if (
       FILE_SYSTEM.has(target.module) &&
       (target.name === 'symlink' || target.name === 'symlinkSync') &&
-      args.length < 3
+      // fs.symlink(target, link, callback): the callback stands where the type would.
+      (args.length < 3 || ['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrap(args[2])?.type ?? '')) &&
+      !platformGuarded(node)
     ) {
       report(
         'symlink-type',
