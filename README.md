@@ -144,6 +144,8 @@ winlint stays out of test files, fixtures, examples and benchmarks: by folder (`
 | --- | --- | --- |
 | `ci-windows` | info | GitHub Actions workflows, but none that runs on a Windows runner |
 
+The rule reads the `runs-on` lines. It follows a matrix, and a workflow that calls another one and says which runner it wants.
+
 Run `winlint --list-rules` to see the same list in your terminal.
 
 ## Configuration

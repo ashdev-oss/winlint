@@ -185,6 +185,43 @@ describe('checkWorkflows', () => {
     expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: 'runs-on: [self-hosted, windows, x64]' }])).toBeNull();
   });
 
+  it("knows every label GitHub lists for Windows, and a self-hosted one that says windows", () => {
+    for (const label of ['windows-latest', 'windows-2025', 'windows-2025-vs2026', 'windows-2022', 'windows-11-arm', 'windows-11-vs2026-arm', 'windows', '"Windows"', "'windows-2022'"]) {
+      expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: `jobs:\n  test:\n    runs-on: ${label}\n` }]), label).toBeNull();
+    }
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: 'jobs:\n  test:\n    runs-on:\n      - self-hosted\n      - windows\n' }])).toBeNull();
+  });
+
+  it('follows a label that a matrix fills in', () => {
+    const inline = 'jobs:\n  test:\n    runs-on: ${{ matrix.os }}\nstrategy:\n  matrix:\n    os: [ubuntu-latest, windows-2022]\n';
+    const listed = 'jobs:\n  test:\n    runs-on: ${{ matrix.os }}\nstrategy:\n  matrix:\n    os:\n      - ubuntu-latest\n      - macos-latest\n      - windows-11-arm\n';
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: inline }])).toBeNull();
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: listed }])).toBeNull();
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: listed.replace('      - windows-11-arm\n', '') }])?.rule).toBe('ci-windows');
+  });
+
+  it("isn't put off by a job or a comment that merely mentions Windows", () => {
+    const named = 'jobs:\n  build-windows:\n    name: Build for Windows\n    runs-on: ubuntu-latest\n';
+    const namedMatrix = 'jobs:\n  test:\n    name: Windows with shard ${{ matrix.shard }}\n    runs-on: ubuntu-latest\n';
+    const commented = 'jobs:\n  test:\n    # runs-on: windows-latest\n    runs-on: ubuntu-latest\n';
+    const matrixComment = 'jobs:\n  test:\n    runs-on: ${{ matrix.os }}\nstrategy:\n  matrix:\n    # os: [ubuntu-latest, windows-latest]\n    os: [ubuntu-latest]\n';
+    const condition = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n        if: runner.os == 'Windows'\n";
+    for (const text of [named, namedMatrix, commented, matrixComment, condition]) {
+      expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text }])?.rule, text).toBe('ci-windows');
+    }
+  });
+
+  it('follows a reusable workflow, from either side', () => {
+    // A job that calls another workflow has no `runs-on` of its own: it says which runner it wants through the workflow's inputs.
+    const caller = 'jobs:\n  test:\n    uses: ./.github/workflows/test.yml\n    with:\n      os: windows-latest\n  lint:\n    runs-on: ubuntu-latest\n';
+    const callee = 'on:\n  workflow_call:\n    inputs:\n      os:\n        type: string\njobs:\n  test:\n    runs-on: ${{ inputs.os }}\n';
+    expect(checkWorkflows([{ path: '.github/workflows/nightly.yml', text: caller }])).toBeNull();
+    expect(checkWorkflows([{ path: '.github/workflows/test.yml', text: callee }])).toBeNull();
+    // A step that uses an action brings no runner with it.
+    const action = 'jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          os: windows-latest\n';
+    expect(checkWorkflows([{ path: '.github/workflows/ci.yml', text: action }])?.rule).toBe('ci-windows');
+  });
+
   it('reports when no workflow runs on Windows', () => {
     const diagnostic = checkWorkflows([{ path: '.github/workflows/ci.yml', text: linuxOnly }]);
     expect(diagnostic?.rule).toBe('ci-windows');
