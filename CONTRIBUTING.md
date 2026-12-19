@@ -28,6 +28,7 @@ npm install
 | `npm run test:watch` | Run the tests on every change |
 | `npm run check` | Type-check the source and the tests |
 | `npm run build` | Compile to `dist/` |
+| `npm run fuzz` | Check the reading of patterns against git itself, on random patterns |
 | `node dist/cli.js .` | Lint winlint with itself |
 
 `npm test` must pass with no changes to the source. It should also stay clean: winlint lints itself in CI.
@@ -42,6 +43,7 @@ npm install
 | `src/rules/tree.ts` | The file list: names, case, length, symlinks, line endings |
 | `src/rules/source.ts` | JavaScript and TypeScript, parsed with Babel |
 | `src/rules/ci.ts` | GitHub Actions workflows |
+| `src/pattern.ts`, `src/ignore.ts`, `src/gitattributes.ts` | `.gitignore` and `.gitattributes` patterns, read the way git's own matcher reads them |
 | `src/lint.ts` | Runs everything, applies the configuration, sorts the findings |
 | `src/reporter.ts` | The text, JSON and GitHub output |
 | `src/args.ts`, `src/main.ts`, `src/cli.ts` | The command line: the options, one run, and the entry point |
@@ -55,6 +57,16 @@ npm install
 5. Write the message and the fix for someone who has never thought about Windows: say what breaks, where, and what to do instead.
 
 Rules should be quiet when they're unsure. A finding that turns out to be wrong costs more trust than a missed one, so skip anything that looks deliberate, and describe what you skipped in the rule's entry in the README.
+
+## Change how patterns are read
+
+`src/pattern.ts` reads `.gitignore` and `.gitattributes` patterns the way git does. Two tests in `test/git-agrees.test.ts` compare it with a real git, on patterns chosen by hand. When you change it, run the fuzzer as well, which compares on random patterns:
+
+```sh
+npm run fuzz
+```
+
+It writes random `.gitignore` files into a scratch repository full of awkward file names, asks git and winlint which files each one ignores, and prints every disagreement. It builds first. Arguments go after `--`: `npm run fuzz -- 1000 7` runs a thousand pattern sets from another seed, and `npm run fuzz -- 1000 7 strict` also asks both to count letter case, as on Linux. The seed makes a failure replayable.
 
 ## Pull requests
 

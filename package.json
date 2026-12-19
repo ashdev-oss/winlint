@@ -37,6 +37,7 @@
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "fuzz": "npm run build && node scripts/fuzz-patterns.mjs",
     "prepublishOnly": "npm run check && npm run test && npm run build"
   },
   "keywords": [
