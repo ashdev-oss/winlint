@@ -66,14 +66,14 @@ package.json:54:5  scripts.clean
 2 errors, 1 warning in 2 files (checked 70 files)
 ```
 
-In a run over 17 popular open-source projects, 13 had at least one error. A few of the findings:
+In a run over 28 popular open-source projects in December 2026, 23 had at least one error. A few of the findings:
 
 | Project | What winlint found |
 | --- | --- |
-| NestJS | `prepublishOnly` runs `pbcopy`, which only exists on macOS |
+| NestJS | Five scripts call `./node_modules/.bin/lerna`, which cmd.exe can't start. `prepublishOnly` runs `pbcopy`, which only exists on macOS |
 | drizzle-orm | `rm -f package.tgz`, `mv *.tgz package.tgz` and `(cd dist && …)` grouping in package scripts |
-| Vite, Vitest, Astro | Inline variables in npm scripts, such as `CI=true pnpm test:ci`. cmd.exe ignores them |
-| SvelteKit | `spawnSync('pnpm', ['build'])` in 5 tests. Node refuses to start `pnpm` on Windows without a shell |
+| Vite, Vitest, Astro | Inline variables in npm scripts, such as `CI=true pnpm test:ci`. cmd.exe fails on them: `'CI' is not recognized` |
+| SvelteKit | A line break inside its `lint` script, so on Windows only the first command runs and ESLint never does. `spawnSync('pnpm', …)` and `execFile('pnpm', …)` in 5 places, which Node refuses to start there without a shell |
 | pm2 | `process.env.HOME` in 6 places. It is undefined on Windows |
 | rollup | 19 tracked symlinks, which Windows checks out as text files without Developer Mode |
 
