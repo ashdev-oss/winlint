@@ -63,6 +63,12 @@ describe('parseScript', () => {
     expect(parseScript('eslint . && \\\n  tsc').newlines).toBe(1);
     expect(parseScript('node -e "a +\n b"').newlines).toBe(1);
     expect(parseScript('a\r\nb\r\nc').newlines).toBe(2);
+    // Only ones that end a line in the middle count: whitespace at the very end breaks nothing off.
+    expect(parseScript('echo one\n\n').newlines).toBe(0);
+    expect(parseScript('echo one \t\n  ').newlines).toBe(0);
+    expect(parseScript('echo one\n \necho two\n').newlines).toBe(2);
+    // Counted in one pass: a long run of whitespace took minutes to look at with a regular expression.
+    expect(parseScript(`echo one${' \t'.repeat(100_000)}\necho two`).newlines).toBe(1);
   });
 });
 
@@ -336,9 +342,11 @@ describe('analyzeScript: shell syntax', () => {
     expect(rules('exec < /dev/tty && git cz --hook || true')).toEqual(['posix-command', 'redirect-dev-null', 'posix-command']);
   });
 
+  // At this size, work that grows with the square of the line runs into the test's time limit.
   it("doesn't choke on a script made of the same wrapper words thousands of times", () => {
     for (const wrapper of ['env', 'nohup', 'cross-env-shell', 'npx -y cross-env-shell']) {
-      expect(() => rules(`${wrapper} `.repeat(5000))).not.toThrow();
+      // Each POSIX wrapper is reported; the cross-env-shell ones hand the line on and report nothing.
+      expect(rules(`${wrapper} `.repeat(20_000))).toHaveLength(wrapper.includes('cross-env-shell') ? 0 : 20_000);
     }
     expect(rules(`${'cross-env-shell '.repeat(2000)}"rm -rf dist"`)).toEqual(['posix-command']);
   });

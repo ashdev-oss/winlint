@@ -294,11 +294,16 @@ export function tokenize(script: string): Token[] {
 export function parseScript(script: string): ParsedScript {
   const tokens = tokenize(script);
   // Every line break counts, even one inside quotes or after a backslash: cmd.exe stops at the first.
+  // The end of the script isn't counted, so a line break that only ends the last line is no finding.
+  // Counted by hand: with /\s+$/, a long run of whitespace was walked again from each of its characters.
+  const content = script.trimEnd();
+  let newlines = 0;
+  for (let i = 0; i < content.length; i++) if (content[i] === '\n') newlines++;
   const parsed: ParsedScript = {
     commands: [],
     substitutions: 0,
     semicolons: 0,
-    newlines: (script.replace(/\s+$/, '').match(/\n/g) ?? []).length,
+    newlines,
     backgrounds: 0,
     bashRedirects: 0,
     comments: 0,
@@ -395,8 +400,9 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
   for (;;) {
     const value = peek(i);
     if (WRAPPERS.has(value)) {
-      const { args, quoted } = argsOf(i);
-      const problem = commandProblem(value, args, context.where, quoted);
+      // None of them looks at its arguments: each is a command that Windows lacks, or `time`.
+      // Copying the rest of the line for every wrapper in a row made that grow with its square.
+      const problem = commandProblem(value, [], context.where);
       if (problem) push(problem.rule, problem.message, problem.suggestion, command.raw);
       if (value === 'time') {
         push(
