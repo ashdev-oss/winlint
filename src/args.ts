@@ -84,10 +84,11 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     let value: string | undefined;
 
     if (arg === '--') {
-      // Everything after -- is the path, even when it starts with a dash.
+      // Everything after -- is the path, even when it starts with a dash. A `--` that ends the
+      // command line changes nothing: the path stays the one given before it.
       const rest = argv.slice(i + 1);
       if (rest.length > 1 || (rest.length === 1 && positional !== undefined)) return { error: 'Takes at most one path.' };
-      positional = rest[0];
+      if (rest.length === 1) positional = rest[0];
       break;
     } else if (arg === '-h') {
       name = 'help';

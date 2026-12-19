@@ -35,6 +35,9 @@ describe('parseArgs', () => {
     expect(parse(['--json', '--', '-'])).toMatchObject({ path: '-', format: 'json' });
     expect(error(['--', 'a', 'b'])).toMatch(/at most one path/);
     expect(error(['first', '--', 'second'])).toMatch(/at most one path/);
+    // A `--` that ends the command line leaves the path alone.
+    expect(parse(['--format', 'json', 'sub', '--'])).toMatchObject({ path: 'sub', format: 'json' });
+    expect(parse(['--'])).toMatchObject({ path: '.' });
   });
 
   it('reads values given with = or as the next argument', () => {
