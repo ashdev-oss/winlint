@@ -13,5 +13,5 @@ First release. The source is on GitHub. The package isn't published to npm yet.
 - The `<script>` block of `.vue` and `.svelte` files, and the front matter of `.astro` files, are linted too.
 - Input that used to take minutes takes milliseconds: a script of thousands of wrapper words, a long run of whitespace, and patterns with many wildcards or many `**`.
 - `spawn-cmd` covers the tools that npm installs as `.cmd` shims on Windows: `npm`, `npx`, `pnpm`, `yarn`, `tsc`, `eslint`, `jest`, `vitest` and others.
-- Text, JSON and GitHub Actions output.
+- Text, JSON and GitHub Actions output. `--format github` names files relative to the repository, so a folder inside a monorepo gets its annotations.
 - Configuration through `.winlintrc.json` or the `"winlint"` key of `package.json`.

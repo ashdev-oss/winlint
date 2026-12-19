@@ -219,7 +219,7 @@ Options
 
 Add the step to a job that already runs on `ubuntu-latest`. winlint finds Windows problems from any platform.
 
-Lint the repository's root folder in that step. `--format github` names files relative to the folder you pass, and GitHub expects them relative to the repository.
+`--format github` names files relative to the repository, so the step can lint a folder inside a monorepo as well as the repository's root.
 
 ## How it decides what to lint
 

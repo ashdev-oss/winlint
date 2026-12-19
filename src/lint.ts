@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { loadConfig, WinlintError } from './config.js';
-import { isDirectory, loadFileSource } from './files.js';
+import { isDirectory, loadFileSource, repositoryRoot } from './files.js';
 import { createIgnoreMatcher } from './ignore.js';
 import { collectGitattributes } from './gitattributes.js';
 import { defaultSeverity, isRuleId, normalizeLevel } from './rules.js';
@@ -117,5 +117,13 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const counts: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
   for (const diagnostic of kept) counts[diagnostic.severity]++;
 
-  return { root, sourceKind: source.kind, filesChecked, unreadable, diagnostics: kept, counts };
+  return {
+    root,
+    repository: source.kind === 'git' ? await repositoryRoot(root) : null,
+    sourceKind: source.kind,
+    filesChecked,
+    unreadable,
+    diagnostics: kept,
+    counts,
+  };
 }

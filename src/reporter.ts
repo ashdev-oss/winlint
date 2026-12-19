@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { RuleArea } from './rules.js';
 import { RULES } from './rules.js';
 import type { Diagnostic, LintResult, Severity } from './types.js';
@@ -87,8 +88,12 @@ export function formatGithub(result: LintResult, options: ReportOptions = {}): s
   const escapeProperty = (text: string): string => text.replace(/%/g, '%25').replace(/:/g, '%3A').replace(/,/g, '%2C').replace(/\r/g, '').replace(/\n/g, '%0A');
   const escapeData = (text: string): string => text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
+  // GitHub matches `file` against the repository, so a folder inside one is named by its path from the repository root.
+  const inside = result.repository === null ? '' : path.relative(result.repository, result.root).split(path.sep).join('/');
+  const folder = inside === '' || inside.startsWith('..') ? '' : `${inside}/`;
+
   const lines = shown(result, options).map((diagnostic) => {
-    const properties = [`file=${escapeProperty(diagnostic.location.file)}`];
+    const properties = [`file=${escapeProperty(folder + diagnostic.location.file)}`];
     if (diagnostic.location.line !== undefined) properties.push(`line=${diagnostic.location.line}`);
     if (diagnostic.location.column !== undefined) properties.push(`col=${diagnostic.location.column}`);
     properties.push(`title=${escapeProperty(`winlint: ${diagnostic.rule}`)}`);

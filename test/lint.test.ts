@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WinlintError } from '../src/config.js';
 import { lint } from '../src/lint.js';
-import { formatText } from '../src/reporter.js';
+import { formatGithub, formatText } from '../src/reporter.js';
 import type { FileSource, LintOptions } from '../src/types.js';
 
 const run = promisify(execFile);
@@ -68,6 +68,18 @@ describe('lint', () => {
     const result = await lint(root);
     expect(result.sourceKind).toBe('filesystem');
     expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+  });
+
+  it('names the repository around the project, so that a folder inside one can be reported from its root', async () => {
+    const root = await project({ 'packages/app/package.json': '{"scripts":{"clean":"rm -rf dist"}}' });
+    expect((await lint(root)).repository).toBe(path.resolve(root));
+    const folder = path.join(root, 'packages', 'app');
+    const part = await lint(folder);
+    expect(part.repository).toBe(path.resolve(root));
+    expect(formatGithub(part)).toMatch(/^::error file=packages\/app\/package\.json,line=1,/);
+    // A folder that lies in no repository has nothing to go by.
+    const loose = await project({ 'package.json': '{"scripts":{"clean":"rm -rf dist"}}' }, { git: false });
+    expect((await lint(loose)).repository).toBeNull();
   });
 
   it('rejects a path that is not a directory', async () => {

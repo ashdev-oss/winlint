@@ -93,6 +93,7 @@ describe('parseArgs', () => {
 
 const sample: LintResult = {
   root: '/demo',
+  repository: '/demo',
   sourceKind: 'git',
   filesChecked: 12,
   unreadable: 0,
@@ -205,6 +206,16 @@ describe('formatGithub', () => {
 
   it('prints nothing when there is nothing to report', () => {
     expect(formatGithub({ ...sample, diagnostics: [] })).toBe('');
+  });
+
+  it('names files from the repository root when the linted folder lies inside a repository', () => {
+    const inside = { ...sample, root: path.join('/repo', 'packages', 'app'), repository: '/repo' };
+    expect(formatGithub(inside)).toContain('::error file=packages/app/package.json,line=7,');
+    expect(formatGithub(inside)).toContain('::notice file=packages/app/.github/workflows/ci.yml,');
+    // The report itself still describes the finding by the name it has in the linted folder.
+    expect(formatGithub(inside)).toContain('::package.json (script "clean").');
+    // Without a repository to go by, files stay relative to the folder that was linted.
+    expect(formatGithub({ ...inside, repository: null })).toContain('::error file=package.json,line=7,');
   });
 });
 

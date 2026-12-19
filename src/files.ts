@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { withoutByteOrderMark } from './json.js';
@@ -42,6 +42,22 @@ export async function gitFileSource(root: string): Promise<FileSource | null> {
     files.push({ path: record.slice(tab + 1), mode });
   }
   return { kind: 'git', files, readFile: reader(root) };
+}
+
+/**
+ * The root of the git repository around `folder`, or null outside a repository. It is written the
+ * way `folder` is: git prints the full form of a path, while `folder` may have been given through
+ * a symbolic link or one of Windows' short names, so the root is found by walking up from it.
+ */
+export async function repositoryRoot(folder: string): Promise<string | null> {
+  try {
+    const result = await run('git', ['rev-parse', '--show-toplevel'], { cwd: folder, encoding: 'utf8', windowsHide: true });
+    const below = path.relative(await realpath(path.resolve(result.stdout.trim())), await realpath(folder));
+    if (path.isAbsolute(below) || below === '..' || below.startsWith(`..${path.sep}`)) return null;
+    return path.resolve(folder, ...Array(below === '' ? 0 : below.split(path.sep).length).fill('..'));
+  } catch {
+    return null;
+  }
 }
 
 /**

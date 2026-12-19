@@ -90,6 +90,8 @@ export interface LintOptions {
 
 export interface LintResult {
   root: string;
+  /** The root of the git repository that holds the linted folder, when it lies inside one. */
+  repository: string | null;
   sourceKind: FileSource['kind'];
   /** Number of files whose content was inspected. */
   filesChecked: number;
