@@ -17,6 +17,8 @@ export interface Word {
 export interface Redirect {
   op: string;
   target: string;
+  /** The word the target was written as. */
+  word: Word | null;
 }
 
 export type Token =
@@ -36,7 +38,7 @@ export interface ParsedScript {
   commands: SimpleCommand[];
   substitutions: number;
   semicolons: number;
-  /** Line breaks that have another command after them. */
+  /** Line breaks. cmd.exe runs the first line of a script and drops the rest. */
   newlines: number;
   backgrounds: number;
   bashRedirects: number;
@@ -47,8 +49,8 @@ export interface ParsedScript {
 export interface ShellContext {
   /** Explains which shell runs the command on Windows, e.g. "npm runs this script in cmd.exe". */
   where: string;
-  /** True when a wrapper such as cross-env-shell already deals with quoting and environment variables. */
-  lenient?: boolean;
+  /** True when a wrapper such as cross-env has already seen to `$VAR` references. */
+  variablesHandled?: boolean;
 }
 
 export interface ShellFinding {
@@ -60,8 +62,13 @@ export interface ShellFinding {
 
 const OPERATOR_CHARS = new Set(['&', '|', ';', '(', ')', '<', '>', '\n']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/** Commands that only run another command. The first three are in the command table. */
+/** Commands that only run another command. `sudo` and `env` are in the command table, like the POSIX-only ones. */
 const WRAPPERS = new Set(['sudo', 'env', 'nohup', 'command', 'time', 'exec', 'builtin']);
+/** The rest of `if` when cmd.exe wrote it, as in `if not exist`, `if "%CI%"=="true"` or `if errorlevel 1`. */
+const CMD_CONDITION = /^(?:(?:not\s+)?(?:exist|defined|errorlevel)\b|["']?%[^%\s]*%["']?\s*(?:==?|[a-z]{2,3}\b))/i;
+/** The rest of `for` when cmd.exe wrote it, as in `for %i in (a b)` or `for /f …`. */
+const CMD_FOR = /^%+\w+\s+in\b|^\/[fdrl]\b/i;
+
 const SHELL_KEYWORDS = new Set([
   'if',
   'then',
@@ -132,6 +139,16 @@ function startsVariable(script: string, dollar: number): boolean {
   return next !== undefined && /[A-Za-z0-9_{(@*#?!-]/.test(next);
 }
 
+/**
+ * Returns the index just past the `%NAME%` reference that starts with the `%` at `at`, or -1 when
+ * the text up to the next `%` isn't a name. `%VAR%` holds a name of at least two characters;
+ * anything else between two `%`, such as a percent-encoding (%20), printf's %s or a date's %Y, is ordinary text.
+ */
+function skipWindowsVariable(script: string, at: number): number {
+  const close = script.indexOf('%', at + 1);
+  return close !== -1 && /^[A-Za-z_][A-Za-z0-9_]+$/.test(script.slice(at + 1, close)) ? close + 1 : -1;
+}
+
 function readWord(script: string, start: number): Token & { type: 'word' } {
   const length = script.length;
   let i = start;
@@ -172,6 +189,17 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
           i = skipVariable(script, i);
           hasVariable = true;
           value += '…';
+        } else if (inner === '%') {
+          // cmd.exe expands %VAR% inside double quotes too.
+          const end = skipWindowsVariable(script, i);
+          if (end === -1) {
+            value += inner;
+            i++;
+          } else {
+            hasWindowsVariable = true;
+            value += script.slice(i, end);
+            i = end;
+          }
         } else {
           value += inner;
           i++;
@@ -195,16 +223,14 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
       value += script[i + 1]!;
       i += 2;
     } else if (char === '%') {
-      const close = script.indexOf('%', i + 1);
-      const body = close === -1 ? '' : script.slice(i + 1, close);
-      // %VAR% holds a name. Anything else between two %, such as printf's %s or a date's %Y, is ordinary text.
-      if (/^\w+$/.test(body) && /[A-Za-z]/.test(body)) {
-        hasWindowsVariable = true;
-        value += script.slice(i, close + 1);
-        i = close + 1;
-      } else {
+      const end = skipWindowsVariable(script, i);
+      if (end === -1) {
         value += char;
         i++;
+      } else {
+        hasWindowsVariable = true;
+        value += script.slice(i, end);
+        i = end;
       }
     } else {
       value += char;
@@ -219,6 +245,13 @@ function readWord(script: string, start: number): Token & { type: 'word' } {
 function matchRedirect(script: string, index: number): string | null {
   const match = /^(?:\d*(?:>&|<&|>>|>|<)\d*|&>>?)/.exec(script.slice(index, index + 5));
   return match ? match[0] : null;
+}
+
+/** True for a command that cmd.exe wrote, such as `if not exist x y` or `for %i in (a b) do …`, and POSIX shells reject. */
+function isCmdSyntax(words: Word[]): boolean {
+  const [first, ...rest] = words;
+  const text = rest.map((word) => word.value).join(' ');
+  return (first?.value === 'if' && CMD_CONDITION.test(text)) || (first?.value === 'for' && CMD_FOR.test(text));
 }
 
 export function tokenize(script: string): Token[] {
@@ -260,11 +293,12 @@ export function tokenize(script: string): Token[] {
 
 export function parseScript(script: string): ParsedScript {
   const tokens = tokenize(script);
+  // Every line break counts, even one inside quotes or after a backslash: cmd.exe stops at the first.
   const parsed: ParsedScript = {
     commands: [],
     substitutions: 0,
     semicolons: 0,
-    newlines: 0,
+    newlines: (script.replace(/\s+$/, '').match(/\n/g) ?? []).length,
     backgrounds: 0,
     bashRedirects: 0,
     comments: 0,
@@ -273,7 +307,6 @@ export function parseScript(script: string): ParsedScript {
   let words: Word[] = [];
   let redirects: Redirect[] = [];
   let start = -1;
-  let pendingNewlines = 0;
 
   const flush = (end: number, terminator: string): void => {
     if (start === -1) return;
@@ -286,9 +319,6 @@ export function parseScript(script: string): ParsedScript {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token.type === 'word' || token.type === 'redirect') {
-      // A line break matters only when another command follows it.
-      parsed.newlines += pendingNewlines;
-      pendingNewlines = 0;
       if (start === -1) start = token.start;
       if (token.type === 'word') {
         if (token.hasSubstitution) parsed.substitutions++;
@@ -296,7 +326,7 @@ export function parseScript(script: string): ParsedScript {
       } else {
         if (token.value.startsWith('&') || /^\d*>&$/.test(token.value)) parsed.bashRedirects++;
         const target = tokens[i + 1];
-        redirects.push({ op: token.value, target: target && target.type === 'word' ? target.value : '' });
+        redirects.push({ op: token.value, target: target && target.type === 'word' ? target.value : '', word: target && target.type === 'word' ? target : null });
         if (target && target.type === 'word') i++;
       }
     } else if (token.type === 'comment') {
@@ -304,7 +334,6 @@ export function parseScript(script: string): ParsedScript {
     } else {
       if (token.value === '(') parsed.subshells++;
       if (token.value === ';') parsed.semicolons++;
-      if (token.value === '\n') pendingNewlines++;
       if (token.value === '&') parsed.backgrounds++;
       flush(token.start, token.value);
     }
@@ -318,15 +347,50 @@ type Push = (rule: RuleId, message: string, suggestion: string, evidence: string
 
 function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Push): void {
   const words = command.words;
-  const lenient = context.lenient === true;
   const peek = (offset: number): string => words[offset]?.value ?? '';
   // The command's arguments, which some commands only misbehave with when unquoted.
   const argsOf = (index: number): { args: string[]; quoted: boolean[] } => ({
     args: words.slice(index + 1).map((word) => word.value),
     quoted: words.slice(index + 1).map((word) => word.quoted),
   });
+  // What breaks in the variables, quotes and redirects around the command, whatever it is.
+  // Redirect targets count as words: `> $OUT` breaks the same way as an argument does.
+  const checkAround = (variablesHandled: boolean, skip: Word | undefined): void => {
+    const all = [...words.filter((word) => word !== skip), ...command.redirects.flatMap((redirect) => (redirect.word ? [redirect.word] : []))];
+    const variable = all.find((word) => word.hasVariable);
+    if (variable && !variablesHandled) {
+      push('shell-variable', "`$VAR` isn't expanded in cmd.exe, so it reaches the command as literal text on Windows.", 'Use cross-env-shell, or pass the value from a Node script.', variable.raw);
+    }
+    const windowsVariable = all.find((word) => word.hasWindowsVariable);
+    if (windowsVariable) {
+      push(
+        'windows-variable',
+        "`%VAR%` isn't expanded by POSIX shells, so it reaches the command as literal text on macOS and Linux.",
+        'Write it as $VAR through cross-env-shell, or pass the value from a Node script.',
+        windowsVariable.raw,
+      );
+    }
+    const quoted = all.find((word) => word.singleQuoted);
+    if (quoted) {
+      push('single-quotes', 'cmd.exe treats single quotes as ordinary characters, so quoting with them breaks on Windows.', 'Use double quotes.', quoted.raw);
+    }
+    // winlint-disable-next-line posix-path
+    const home = all.find((word) => word.value === '~' || word.value.startsWith('~/'));
+    if (home) {
+      push('tilde-path', "`~` isn't expanded in cmd.exe, so the path stays literal on Windows.", 'Pass an absolute path computed in Node (os.homedir()) instead of a home-relative one.', home.raw);
+    }
+    for (const redirect of command.redirects) {
+      // winlint-disable-next-line posix-path
+      if (redirect.target.startsWith('/dev/')) {
+        push('redirect-dev-null', `"${redirect.op} ${redirect.target}" has no equivalent in cmd.exe.`, 'Drop the redirect, or move the logic into a Node script.', command.raw);
+      }
+    }
+  };
+
   let i = 0;
-  let envHandled = lenient;
+  let envHandled = context.variablesHandled === true;
+  let variablesHandled = envHandled;
+  let takesShellString = false;
 
   for (;;) {
     const value = peek(i);
@@ -344,20 +408,18 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
       }
       if (value === 'env') envHandled = true;
       i++;
+    } else if (RUNNERS.has(value)) {
+      // "npx -y cross-env …": options may stand between the two.
+      let next = i + 1;
+      while (peek(next).startsWith('-')) next++;
+      if (!CROSS_ENV.has(peek(next))) break;
+      i = next;
     } else if (CROSS_ENV.has(value)) {
-      i++;
-      if (value === 'cross-env') {
-        envHandled = true;
-        continue;
-      }
-      // cross-env-shell takes the rest as one shell string that it quotes itself.
-      const inner = words.slice(i).map((word) => word.value).join(' ');
-      for (const finding of analyzeScript(inner, { where: context.where, lenient: true })) {
-        push(finding.rule, finding.message, finding.suggestion ?? '', command.raw);
-      }
-      return;
-    } else if (RUNNERS.has(value) && CROSS_ENV.has(peek(i + 1))) {
-      // "npx cross-env …": the next turn of the loop handles cross-env.
+      // Both turn $VAR into %VAR% on Windows, and both set variables written in front of the command.
+      // cross-env-shell also takes a quoted string for one shell script, which the shell itself runs.
+      envHandled = true;
+      variablesHandled = true;
+      takesShellString = value === 'cross-env-shell';
       i++;
     } else {
       break;
@@ -365,56 +427,80 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
   }
 
   const wrapperEnd = i;
-  while (i < words.length - 1 && ASSIGNMENT.test(words[i]!.value)) i++;
+  const shellString = takesShellString ? words[i] : undefined;
+  if (shellString && shellString.quoted && !shellString.singleQuoted && shellString.value.includes(' ')) {
+    // The string is a script of its own, and is checked as one below. Here only what surrounds it is.
+    const parts = parseScript(shellString.value).commands[0]?.words ?? [];
+    let setters = 0;
+    while (setters < parts.length && ASSIGNMENT.test(parts[setters]!.value)) setters++;
+    if (setters > 0) {
+      const variables = parts.slice(0, setters).map((word) => word.raw).join(' ');
+      const rest = parts.slice(setters).map((word) => word.raw).join(' ');
+      push(
+        'inline-env',
+        `"${clip(shellString.value, 60)}" sets variables inside the quotes. cross-env-shell takes the whole string for the value and runs nothing, on any platform.`,
+        `Write them outside the quotes: cross-env-shell ${variables} ${rest ? `"${rest}"` : '<command>'}.`,
+        command.raw,
+      );
+    }
+    for (const finding of analyzeScript(shellString.value, { where: context.where, variablesHandled: true })) {
+      push(finding.rule, finding.message, finding.suggestion ?? '', command.raw);
+    }
+    checkAround(true, shellString);
+    return;
+  }
+
+  while (i < words.length && ASSIGNMENT.test(words[i]!.value)) i++;
   const commandWord = words[i];
-  if (!commandWord) return;
 
   if (!envHandled && i > wrapperEnd) {
     const assignments = words.slice(wrapperEnd, i).map((word) => word.raw).join(' ');
-    push(
-      'inline-env',
-      `Setting variables inline (${assignments}) doesn't work in cmd.exe.`,
-      `Prefix the command with cross-env: "cross-env ${assignments} ${commandWord.value} …".`,
-      command.raw,
-    );
-  }
-
-  const keyword = commandWord.value;
-  if (SHELL_KEYWORDS.has(keyword) || (keyword === 'set' && peek(i + 1).startsWith('-'))) {
-    push('shell-construct', `\`${keyword}\` is POSIX shell syntax that cmd.exe doesn't understand.`, 'Move the logic into a Node script.', command.raw);
-  } else {
-    const { args, quoted } = argsOf(i);
-    const problem = commandProblem(keyword, args, context.where, quoted);
-    if (problem) push(problem.rule, problem.message, problem.suggestion, command.raw);
-  }
-
-  if (!lenient) {
-    const variable = command.words.find((word) => word.hasVariable);
-    if (variable) {
-      push('shell-variable', "`$VAR` isn't expanded in cmd.exe, so it reaches the command as literal text on Windows.", 'Use cross-env-shell, or pass the value from a Node script.', variable.raw);
-    }
-    const windowsVariable = command.words.find((word) => word.hasWindowsVariable);
-    if (windowsVariable) {
-      push('windows-variable', "`%VAR%` isn't expanded by POSIX shells, so it reaches the command as literal text on macOS and Linux.", 'Use cross-env-shell, or pass the value from a Node script.', windowsVariable.raw);
-    }
-    const quoted = command.words.find((word) => word.singleQuoted);
-    if (quoted) {
-      push('single-quotes', 'cmd.exe treats single quotes as ordinary characters, so quoting with them breaks on Windows.', 'Use double quotes.', quoted.raw);
+    if (commandWord) {
+      push(
+        'inline-env',
+        `Setting variables inline (${assignments}) doesn't work in cmd.exe.`,
+        `Prefix the command with cross-env: "cross-env ${assignments} ${commandWord.value} …".`,
+        command.raw,
+      );
+    } else {
+      // On its own, it sets nothing that outlives the script anywhere, and cmd.exe takes the name for a command.
+      push('inline-env', `"${assignments}" on its own fails in cmd.exe, which takes the name for a command.`, 'Drop it, or write "cross-env" in front of the command it was meant for.', command.raw);
     }
   }
 
-  // winlint-disable-next-line posix-path
-  const home = command.words.find((word) => word.value === '~' || word.value.startsWith('~/'));
-  if (home) {
-    push('tilde-path', "`~` isn't expanded in cmd.exe, so the path stays literal on Windows.", 'Pass an absolute path computed in Node (os.homedir()) instead of a home-relative one.', home.raw);
-  }
-
-  for (const redirect of command.redirects) {
-    // winlint-disable-next-line posix-path
-    if (redirect.target.startsWith('/dev/')) {
-      push('redirect-dev-null', `"${redirect.op} ${redirect.target}" has no equivalent in cmd.exe.`, 'Drop the redirect, or move the logic into a Node script.', command.raw);
+  if (commandWord) {
+    const keyword = commandWord.value;
+    const rest = words.slice(i + 1).map((word) => word.value);
+    const head = (count: number): string => [keyword, ...rest.slice(0, count)].join(' ');
+    if (isCmdSyntax(words.slice(i))) {
+      // Reported once, here: the words after it belong to the construct, and are neither keywords nor stray variables.
+      // The condition is named, or the head of the loop up to `in`.
+      const shown = keyword === 'for' ? Math.min(rest.indexOf('in') + 1, 5) || 1 : 2;
+      push(
+        'windows-command',
+        `\`${head(shown)}\` is cmd.exe syntax: cmd.exe runs it, but POSIX shells stop with a syntax error.`,
+        `Move the ${keyword === 'for' ? 'loop' : 'condition'} into a Node script.`,
+        command.raw,
+      );
+      return;
+    }
+    if (keyword === 'set' && ASSIGNMENT.test(peek(i + 1))) {
+      push(
+        'windows-variable',
+        `\`set ${peek(i + 1)}\` sets a variable in cmd.exe. In POSIX shells \`set\` only sets positional parameters, so the variable stays unset on macOS and Linux.`,
+        `Use "cross-env ${peek(i + 1)} <command>", which works in every shell.`,
+        command.raw,
+      );
+    } else if (SHELL_KEYWORDS.has(keyword) || (keyword === 'set' && peek(i + 1).startsWith('-'))) {
+      push('shell-construct', `\`${keyword}\` is POSIX shell syntax that cmd.exe doesn't understand.`, 'Move the logic into a Node script.', command.raw);
+    } else {
+      const { args, quoted } = argsOf(i);
+      const problem = commandProblem(keyword, args, context.where, quoted);
+      if (problem) push(problem.rule, problem.message, problem.suggestion, command.raw);
     }
   }
+
+  checkAround(variablesHandled, undefined);
 }
 
 /** Finds what breaks when a shell command line runs in cmd.exe on Windows. */
@@ -427,12 +513,7 @@ export function analyzeScript(script: string, context: ShellContext): ShellFindi
 
   if (parsed.substitutions > 0) {
     const word = parsed.commands.flatMap((command) => command.words).find((item) => item.hasSubstitution);
-    push(
-      'shell-substitution',
-      "Command substitution ($(...) or backticks) doesn't work in cmd.exe.",
-      'Move the logic into a Node script, or use cross-env-shell if it only sets variables.',
-      word?.raw ?? script,
-    );
+    push('shell-substitution', "Command substitution ($(...) or backticks) doesn't work in cmd.exe.", 'Move the logic into a Node script.', word?.raw ?? script);
   }
   if (parsed.semicolons > 0) {
     push('semicolon', "`;` doesn't separate commands in cmd.exe.", 'Join commands with &&, or split them into separate scripts.', script);
@@ -456,13 +537,19 @@ export function analyzeScript(script: string, context: ShellContext): ShellFindi
   if (parsed.bashRedirects > 0) {
     push('shell-construct', "`&>` is a bash-only redirect; cmd.exe doesn't support it.", 'Use separate > and 2> redirects, or drop them.', script);
   }
-  if (parsed.subshells > 0) {
+  // The parentheses of cmd.exe's `for %i in (a b)` belong to a loop that is reported as Windows-only.
+  const cmdAt = parsed.commands.findIndex((command) => isCmdSyntax(command.words));
+  if (parsed.subshells > 0 && cmdAt === -1) {
     push('shell-construct', "Grouping commands with ( and ) isn't supported in cmd.exe.", 'Move the logic into a Node script.', script);
   }
   if (parsed.comments > 0) {
     push('shell-construct', "`#` doesn't start a comment in cmd.exe; the text is passed to the command as an argument.", 'Remove the comment and document the script elsewhere.', script);
   }
-  for (const command of parsed.commands) analyzeCommand(command, context, push);
+  // After a construct cmd.exe wrote, such as `if not exist x y || z`, the rest belongs to the construct.
+  for (const [index, command] of parsed.commands.entries()) {
+    if (cmdAt !== -1 && index > cmdAt) break;
+    analyzeCommand(command, context, push);
+  }
 
   return findings;
 }

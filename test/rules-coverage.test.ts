@@ -26,6 +26,7 @@ const SAMPLES: Record<RuleId, () => { rule: RuleId; severity: Severity }[]> = {
   'windows-command': () => script('del /q dist'),
   'shell-script': () => script('./scripts/build.sh'),
   'windows-script': () => packageJson('scripts\\deploy.bat'),
+  'slash-command': () => script('node_modules/.bin/tsc'),
   'inline-env': () => packageJson('NODE_ENV=test jest'),
   'shell-substitution': () => script('echo $(git rev-parse HEAD)'),
   'shell-variable': () => script('node x.js --sha=$npm_package_version'),
@@ -51,8 +52,8 @@ const SAMPLES: Record<RuleId, () => { rule: RuleId; severity: Severity }[]> = {
 };
 
 describe('rules', () => {
-  it('has 28 rules', () => {
-    expect(RULES).toHaveLength(28);
+  it('has 29 rules', () => {
+    expect(RULES).toHaveLength(29);
   });
 
   it('has unique ids', () => {

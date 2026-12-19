@@ -523,7 +523,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
       );
       return;
     }
-    const problem = commandProblem(file.text, args, `${name}() looks the command up on PATH`);
+    const problem = commandProblem(file.text, args, `${name}() looks the command up on PATH`, [], 'direct');
     if (problem) report(problem.rule, problem.message, node, problem.suggestion);
   };
 

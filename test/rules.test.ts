@@ -28,7 +28,9 @@ describe('checkPackageJson', () => {
   });
 
   it("isn't put off by the byte-order mark some Windows editors add", () => {
-    expect(checkPackageJson('package.json', '﻿{"scripts":{"clean":"rm -rf dist"}}').map((diagnostic) => diagnostic.rule)).toEqual(['posix-command']);
+    // Editors count columns from the first real character, so the mark doesn't move the finding.
+    const [diagnostic] = checkPackageJson('package.json', '﻿{"scripts":{"clean":"rm -rf dist"}}');
+    expect([diagnostic?.rule, diagnostic?.location.line, diagnostic?.location.column]).toEqual(['posix-command', 1, 13]);
   });
 
   it('ignores scripts named as comments, which never run', () => {

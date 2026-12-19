@@ -20,10 +20,11 @@ export interface CommandProblem {
 
 const NODE = 'Move this step into a Node script.';
 const SHX = (name: string) => `Use "shx ${name}" (npm package shx) or the matching Node fs API.`;
-const hasFlag =
-  (...flags: string[]) =>
+/** A short option, also when it is written together with others, as in `mkdir -pv`. */
+const hasShortOption =
+  (letter: string, long: string) =>
   (args: readonly string[]) =>
-    args.some((arg) => flags.includes(arg));
+    args.some((arg) => arg === long || (arg.startsWith('-') && !arg.startsWith('--') && arg.slice(1).includes(letter)));
 
 function group(kind: CommandKind, fixes: Record<string, string>): [string, CommandInfo][] {
   return Object.entries(fixes).map(([name, fix]) => [name, { kind, fix }]);
@@ -57,8 +58,16 @@ const POSIX_ONLY: Record<string, string> = {
   dirname: "Use Node's path.dirname().",
   basename: "Use Node's path.basename().",
   export: 'Use "cross-env FOO=bar <command>".',
+  unset: 'Move the logic into a Node script.',
   env: 'Use "cross-env FOO=bar <command>".',
   sudo: 'An npm script should never need root; document the prerequisite instead.',
+  nohup: 'Move the step into a Node script, or use a process manager such as pm2.',
+  command: 'Drop `command`: cmd.exe has no such command, and the tool runs without it.',
+  builtin: 'Drop `builtin`: cmd.exe has no such command.',
+  exec: 'Drop `exec`: cmd.exe has no such command, and the command runs without it.',
+  eval: NODE,
+  true: 'cmd.exe has no `true`. Drop `|| true`, or handle the exit code in a Node script.',
+  false: 'cmd.exe has no `false`. Move the logic into a Node script.',
   open: 'Use the "open" npm package.',
   'xdg-open': 'Use the "open" npm package.',
   sh: 'Port the logic to Node, or document Git Bash or WSL as a requirement.',
@@ -123,6 +132,8 @@ const MISSING_ON_WINDOWS: Record<string, string> = {
   python3: 'Document it as a prerequisite; on Windows "python" may just open the Microsoft Store.',
   pip: 'Document it as a prerequisite; on Windows "python" may just open the Microsoft Store.',
   pip3: 'Document it as a prerequisite; on Windows "python" may just open the Microsoft Store.',
+  rsync: 'Use "tar", a Node file-copy library, or a Node rsync wrapper; document rsync as a prerequisite if the script needs it.',
+  openssl: 'Use Node\'s crypto module, or document OpenSSL as a prerequisite; Windows doesn\'t install it by default.',
 };
 
 const WINDOWS_ONLY: Record<string, string> = {
@@ -152,10 +163,47 @@ const WINDOWS_ONLY: Record<string, string> = {
   choice: NODE,
   forfiles: 'Use a glob library (fast-glob, globby) or the Node fs API.',
   icacls: NODE,
+  findstr: 'Use a Node script with a regular expression, or "grep" through shx.',
+  attrib: 'Move the logic into a Node script.',
+  netsh: 'Move the logic into a Node script.',
+  reg: 'Move the logic into a Node script.',
+  schtasks: 'Move the logic into a Node script.',
+  msiexec: 'Document the installer step for each platform in the README.',
+  systeminfo: 'Move the logic into a Node script (os module).',
+  ver: 'Read the Windows version in a Node script (os.release()).',
 };
 
-/** Commands that npm installs as ".cmd" shims on Windows. */
-export const NPM_SHIMS = new Set(['npm', 'npx', 'yarn', 'pnpm', 'corepack']);
+/**
+ * Commands that npm installs as ".cmd" shims on Windows, so Node can't start
+ * them without a shell: the package managers, and the tools that projects
+ * most often start by name.
+ */
+export const NPM_SHIMS = new Set([
+  'npm',
+  'npx',
+  'yarn',
+  'pnpm',
+  'corepack',
+  'tsc',
+  'ts-node',
+  'tsx',
+  'eslint',
+  'prettier',
+  'jest',
+  'mocha',
+  'vitest',
+  'vite',
+  'webpack',
+  'rollup',
+  'nodemon',
+  'babel',
+  'stylelint',
+  'electron',
+  'node-gyp',
+  'pm2',
+  'prisma',
+  'gulp',
+]);
 
 export const COMMANDS: ReadonlyMap<string, CommandInfo> = new Map<string, CommandInfo>([
   ...group('posix', POSIX_ONLY),
@@ -176,7 +224,7 @@ export const COMMANDS: ReadonlyMap<string, CommandInfo> = new Map<string, Comman
     {
       fix: 'Use "mkdirp" or fs.mkdirSync(path, { recursive: true }).',
       note: '"mkdir -p" has no equivalent in cmd.exe.',
-      check: hasFlag('-p', '--parents'),
+      check: hasShortOption('p', '--parents'),
     },
   ],
   [
@@ -184,7 +232,7 @@ export const COMMANDS: ReadonlyMap<string, CommandInfo> = new Map<string, Comman
     {
       fix: 'Use fs.rmSync(path, { recursive: true, force: true }).',
       note: '"rmdir -p" has no equivalent in cmd.exe.',
-      check: hasFlag('-p', '--parents'),
+      check: hasShortOption('p', '--parents'),
     },
   ],
   [
@@ -192,7 +240,8 @@ export const COMMANDS: ReadonlyMap<string, CommandInfo> = new Map<string, Comman
     {
       fix: 'Implement the time limit in Node.',
       note: 'Windows "timeout" is a pause command; the coreutils "timeout" runs a command with a time limit.',
-      check: (args) => /^\d+(\.\d+)?[smhd]?$/.test(args[0] ?? ''),
+      // Its options come first, as in `timeout --foreground 5 npm test`; the switches of the Windows one start with a slash.
+      check: (args) => /^\d+(\.\d+)?[smhd]?$/.test(args[0] ?? '') || /^--?[A-Za-z]/.test(args[0] ?? ''),
     },
   ],
   [
@@ -219,12 +268,19 @@ const KIND_RULE: Record<CommandKind, RuleId> = {
   windows: 'windows-command',
 };
 
-/** Reports how a bare command name (with its arguments) misbehaves on another platform. */
+/** How the command is started: through a shell, or straight from Node, which resolves a path of its own. */
+export type StartedBy = 'shell' | 'direct';
+
+/**
+ * Reports how a command name (with its arguments) misbehaves on another platform. `runBy` says
+ * whether a shell looks the command up, as cmd.exe does, or Node starts it by itself.
+ */
 export function commandProblem(
   command: string,
   args: readonly string[],
   where: string,
   quoted: readonly boolean[] = [],
+  runBy: StartedBy = 'shell',
 ): CommandProblem | null {
   const normalized = command.replace(/\\/g, '/');
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
@@ -251,8 +307,47 @@ export function commandProblem(
       suggestion: 'Move the logic into a Node script, or document pwsh as a requirement.',
     };
   }
-  // A path such as scripts/build or ./tools/x: the platform resolves it, so we can't tell.
-  if (normalized !== base) return null;
+  // A command given by an absolute POSIX path, such as /usr/bin/env or /bin/sh. Windows has no such file.
+  if (normalized.startsWith('/') && !normalized.startsWith('//')) {
+    if (isPosixShell(base)) {
+      return {
+        rule: 'posix-command',
+        message: `"${command}" is a POSIX shell, and Windows has none by default.`,
+        suggestion: 'Port the logic to Node, or document Git Bash or WSL as a requirement.',
+      };
+    }
+    const known = COMMANDS.get(lower);
+    if (known?.kind === 'posix') return { rule: 'posix-command', message: `\`${command}\` doesn't exist on Windows, where ${where}.`, suggestion: known.fix };
+    if (known?.kind === 'missing-on-windows') {
+      return { rule: 'missing-on-windows', message: `\`${command}\` isn't installed on Windows by default, so this step fails there unless it's installed.`, suggestion: known.fix };
+    }
+    return {
+      rule: 'posix-path',
+      message: `"${command}" is the path of a program in a folder that Windows doesn't have.`,
+      suggestion: 'Name the program without its folder, if Windows has one by that name. Otherwise use a Node API.',
+    };
+  }
+  // A command given by a relative path, such as scripts/build, ./tools/x or node_modules/.bin/tsc.
+  if (normalized !== base) {
+    // cmd.exe takes the first folder of a path written with forward slashes for the command, so
+    // `node_modules/.bin/tsc` fails with "'node_modules' is not recognized". A drive letter or
+    // backslashes it does run, but then POSIX shells can't: which way that breaks depends on the machine.
+    if (runBy === 'shell' && command.includes('/') && !/^[A-Za-z]:[\\/]/.test(command) && !command.startsWith('//')) {
+      return {
+        rule: 'slash-command',
+        message: `\`${command}\` is called through a path with forward slashes. cmd.exe takes the first folder for the command and fails with "'${command.split('/')[0]}' is not recognized".`,
+        suggestion:
+          normalized.includes('/.bin/')
+            ? `Call the tool by its name (\`${base}\`): npm puts every node_modules/.bin folder on the PATH.`
+            : /\.([cm]?ts)$/.test(lower)
+              ? `Run the file through tsx instead of through its shebang: \`tsx ${normalized.replace(/^\.\//, '')}\` works in every shell.`
+              : /\.([cm]?js)$/.test(lower)
+                ? `Run the file through node instead of through its shebang: \`node ${normalized.replace(/^\.\//, '')}\` works in every shell.`
+                : 'Move the step into a Node script.',
+      };
+    }
+    return null;
+  }
 
   const info = COMMANDS.get(lower);
   if (!info) return null;

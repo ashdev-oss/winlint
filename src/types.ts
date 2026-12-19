@@ -11,6 +11,7 @@ export type RuleId =
   | 'windows-command'
   | 'shell-script'
   | 'windows-script'
+  | 'slash-command'
   | 'inline-env'
   | 'shell-substitution'
   | 'shell-variable'

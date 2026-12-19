@@ -36,7 +36,7 @@ export const RULES: readonly RuleMeta[] = [
     id: 'windows-command',
     severity: 'error',
     area: 'shell',
-    description: 'A command that only exists on Windows (del, start, cmd, taskkill…)',
+    description: 'A command, or shell syntax, that only exists on Windows (del, start, cmd, taskkill, `if exist`, `for %i in`…)',
     fix: 'Use a cross-platform equivalent such as the open package',
   },
   {
@@ -52,6 +52,13 @@ export const RULES: readonly RuleMeta[] = [
     area: 'shell',
     description: 'Runs a Windows-only script (.cmd, .bat, .ps1)',
     fix: 'Move the logic into a Node script',
+  },
+  {
+    id: 'slash-command',
+    severity: 'error',
+    area: 'shell',
+    description: 'A command called through a path with forward slashes (./scripts/build, node_modules/.bin/tsc), which cmd.exe cannot run',
+    fix: 'Call a tool npm installs by its name, and run a script with node',
   },
   {
     id: 'inline-env',
@@ -78,8 +85,8 @@ export const RULES: readonly RuleMeta[] = [
     id: 'windows-variable',
     severity: 'error',
     area: 'shell',
-    description: "%VAR% references, which POSIX shells don't expand",
-    fix: 'Use cross-env-shell, or pass the value from a Node script',
+    description: '`%VAR%` references and `set X=Y`, which POSIX shells don\'t understand',
+    fix: 'Write it as $VAR through cross-env-shell, or pass the value from a Node script',
   },
   {
     id: 'single-quotes',
@@ -170,8 +177,8 @@ export const RULES: readonly RuleMeta[] = [
     id: 'spawn-cmd',
     severity: 'error',
     area: 'source',
-    description: 'spawn or execFile of an npm shim (npm, npx, node_modules/.bin/*) without shell: true, which fails on Windows',
-    fix: 'Pass { shell: true }, or run the JavaScript entry point with process.execPath',
+    description: 'spawn or execFile of a tool npm installs (npm, tsc, eslint, node_modules/.bin/*) without shell: true, which fails on Windows',
+    fix: 'Pass { shell: true } with one command string, or run the JavaScript entry point with process.execPath',
   },
   {
     id: 'posix-path',

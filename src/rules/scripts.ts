@@ -9,16 +9,18 @@ export function isPackageJson(path: string): boolean {
 
 /** Lints the scripts of one package.json file. */
 export function checkPackageJson(path: string, text: string): Diagnostic[] {
+  // Editors measure columns from the first real character, so the mark is left out of the positions too.
+  const plain = withoutByteOrderMark(text);
   let manifest: unknown;
   try {
-    manifest = JSON.parse(withoutByteOrderMark(text));
+    manifest = JSON.parse(plain);
   } catch {
     return [];
   }
   const scripts = (manifest as { scripts?: unknown } | null)?.scripts;
   if (scripts === null || typeof scripts !== 'object') return [];
 
-  const positions = scriptKeyPositions(text);
+  const positions = scriptKeyPositions(plain);
   const diagnostics: Diagnostic[] = [];
   for (const [name, command] of Object.entries(scripts as Record<string, unknown>)) {
     // Some projects keep notes as scripts named "//…". They never run.

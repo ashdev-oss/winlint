@@ -6,6 +6,9 @@ winlint follows [Semantic Versioning](https://semver.org/). New rules are added 
 
 First release. The source is on GitHub. The package isn't published to npm yet.
 
-- 28 rules in four groups: npm scripts, the repository file list, JavaScript and TypeScript source, and continuous integration.
+- 29 rules in four groups: npm scripts, the repository file list, JavaScript and TypeScript source, and continuous integration.
+- In npm scripts, a command called through a path with forward slashes (`node_modules/.bin/tsc`) is reported: cmd.exe can't run it. So are cmd.exe's own `if exist`, `for %i in` and `set X=Y`, the shell built-ins `true`, `exec`, `nohup` and `command`, and a line break wherever it comes.
+- `cross-env` and `cross-env-shell` get credit for what they do, which is `$VAR` and variables set in front of the command. Single quotes and `%VAR%` inside a `cross-env-shell` string are reported like anywhere else, and so is a variable set inside its quotes.
+- `spawn-cmd` covers the tools that npm installs as `.cmd` shims on Windows: `npm`, `npx`, `pnpm`, `yarn`, `tsc`, `eslint`, `jest`, `vitest` and others.
 - Text, JSON and GitHub Actions output.
 - Configuration through `.winlintrc.json` or the `"winlint"` key of `package.json`.

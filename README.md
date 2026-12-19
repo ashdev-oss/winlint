@@ -79,7 +79,7 @@ In a run over 17 popular open-source projects, 13 had at least one error. A few 
 
 ## What it checks
 
-winlint has 28 rules in four groups. Each has a default level: errors fail the run, warnings don't, and info findings are suggestions.
+winlint has 29 rules in four groups. Each has a default level: errors fail the run, warnings don't, and info findings are suggestions.
 
 ### npm scripts, and strings handed to `exec()`
 
@@ -87,16 +87,17 @@ npm runs scripts in `cmd.exe` on Windows and in `sh` everywhere else. These rule
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
-| `posix-command` | error | A command that doesn't exist on Windows: `rm`, `cp`, `bash`, `sed`, `open`, `sudo`… |
-| `windows-command` | error | A command that only exists on Windows: `del`, `start`, `cmd`, `taskkill`… |
+| `posix-command` | error | A command that doesn't exist on Windows: `rm`, `cp`, `bash`, `sed`, `open`, `sudo`, `true`… |
+| `windows-command` | error | A command, or shell syntax, that only exists on Windows: `del`, `start`, `cmd`, `taskkill`, `if exist`, `for %i in`… |
 | `differs-on-windows` | error | A command that exists on Windows but takes other arguments: `find . -name`, `mkdir -p`, `timeout 10`, `echo -n` |
 | `missing-on-windows` | warning | A tool that isn't installed by default: `make`, `wget`, `zip`, `python` |
 | `shell-script` | error | Runs a `.sh` file, which Windows can't execute |
 | `windows-script` | error | Runs a `.cmd`, `.bat` or `.ps1` file, which macOS and Linux can't |
+| `slash-command` | error | A command called through a path with forward slashes, `./scripts/build` or `node_modules/.bin/tsc`. cmd.exe takes the first folder for the command |
 | `inline-env` | error | `NODE_ENV=test jest`. Use `cross-env` |
 | `shell-substitution` | error | `$(...)` and backticks |
 | `shell-variable` | error | `$VAR`, which cmd.exe doesn't expand |
-| `windows-variable` | error | `%VAR%`, which POSIX shells don't expand |
+| `windows-variable` | error | `%VAR%` and `set X=Y`, which POSIX shells don't understand |
 | `single-quotes` | warning | `'quoted text'`, which cmd.exe passes through with the quotes |
 | `semicolon` | error | `a; b` and line breaks. cmd.exe treats `;` as text and drops everything after the first line |
 | `background-operator` | warning | `a & b`. Backgrounds on POSIX, runs in order on Windows |
@@ -104,7 +105,7 @@ npm runs scripts in `cmd.exe` on Windows and in `sh` everywhere else. These rule
 | `tilde-path` | error | `cd ~/project`, which cmd.exe doesn't expand |
 | `redirect-dev-null` | error | `> /dev/null` |
 
-`cross-env` and `cross-env-shell` are recognised: the first covers inline variables, and the second also covers quoting.
+`cross-env` and `cross-env-shell` are recognised. Both turn `$VAR` into `%VAR%` on Windows and set variables written in front of the command, so those aren't reported. `cross-env-shell` hands its string to `cmd.exe` there, so single quotes and `%VAR%` inside it are reported like anywhere else.
 
 ### The repository's file list
 
@@ -125,7 +126,7 @@ These rules parse the code and follow imports, so a function that merely happens
 | Rule | Level | What it catches |
 | --- | --- | --- |
 | `spawn-shell` | error | `spawn('sh', …)` and `shell: 'bash'` |
-| `spawn-cmd` | error | `spawn('npm', …)` without `shell: true`. Node refuses to start `.cmd` shims without a shell |
+| `spawn-cmd` | error | `spawn('npm', ['install'])` without `shell: true`. On Windows, npm installs `npm`, `tsc`, `eslint` and the like as `.cmd` shims, which Node refuses to start without a shell |
 | `symlink-type` | warning | `fs.symlink(a, b)` without a type. The default needs admin rights on Windows |
 | `posix-path` | warning | `'/tmp/out.json'`, `'/etc/hosts'`, `'~/config'` |
 | `home-env` | warning | `process.env.HOME`, which is undefined on Windows |
