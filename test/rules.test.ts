@@ -111,6 +111,24 @@ describe('checkTree', () => {
     expect(check([entry('docs', '120000'), entry('bin/cli', '100755')])).toEqual(['symlink']);
   });
 
+  it('flags a file that is in the way of a folder differing from it only by case', () => {
+    // A checkout can hold `docs` or the folder `Docs`, not both.
+    expect(check([entry('docs'), entry('Docs/a.md'), entry('Docs/b.md'), entry('Docs/deep/c.md')])).toEqual(['case-collision']);
+    expect(check([entry('src/Utils'), entry('src/utils/a.js')])).toEqual(['case-collision']);
+    expect(check([entry('docs'), entry('docs/a.md'), entry('other/Docs/a.md')])).toEqual([]);
+    const [diagnostic] = checkTree([entry('docs'), entry('Docs/a.md')], { maxPathLength: 200, attributes: noAttributes });
+    expect(diagnostic?.message).toMatch(/^`docs` differs from the folder `Docs` only by letter case\./);
+  });
+
+  it('flags a name longer than any file system takes', () => {
+    // NTFS, ext4 and APFS all refuse a name from 255 characters on: no setting lets one out.
+    expect(check([entry(`${'a'.repeat(256)}.js`)])).toEqual(['invalid-filename']);
+    expect(check([entry(`src/${'b'.repeat(300)}/c.js`)]).length).toBe(1);
+    expect(check([entry('c'.repeat(255))])).toEqual(['long-path']);
+    expect(invalidSegment('d'.repeat(255))).toBeNull();
+    expect(invalidSegment('d'.repeat(256))).toMatch(/no file system takes a name longer than 255/);
+  });
+
   it('flags shell scripts unless .gitattributes forces LF', () => {
     expect(check([entry('scripts/build.sh')])).toEqual(['crlf-shell-script']);
     expect(check([entry('scripts/build.sh')], '*.sh text eol=lf')).toEqual([]);
@@ -119,8 +137,15 @@ describe('checkTree', () => {
     expect(check([entry('scripts/build.sh')], 'scripts/** text eol=lf')).toEqual([]);
     expect(check([entry('scripts/build.sh')], '*.sh text=auto')).toEqual(['crlf-shell-script']);
     expect(check([entry('scripts/build.sh')], '*.png binary')).toEqual(['crlf-shell-script']);
-    expect(check([entry('scripts/build.sh')], '*.sh text eol=lf\n*.sh text')).toEqual(['crlf-shell-script']);
+    // Each attribute is decided by the last line that sets it, as git does: `text` alone leaves `eol=lf` standing.
+    expect(check([entry('scripts/build.sh')], '*.sh text eol=lf\n*.sh text')).toEqual([]);
+    expect(check([entry('scripts/build.sh')], '*.sh text eol=lf\n*.sh !eol')).toEqual(['crlf-shell-script']);
     expect(check([entry('scripts/build.sh')], '*.sh text\n*.sh eol=lf')).toEqual([]);
+    // A line holding something git cannot read is dropped whole.
+    expect(check([entry('scripts/build.sh')], '*.sh text eol=lf # keep unix')).toEqual(['crlf-shell-script']);
+    // A leading slash anchors the pattern to the folder of the file.
+    expect(check([entry('scripts/build.sh')], '/*.sh text eol=lf')).toEqual(['crlf-shell-script']);
+    expect(check([entry('build.sh'), entry('scripts/build.sh')], '"*.sh" text eol=lf')).toEqual([]);
   });
 
   it('only looks at .sh files for line endings', () => {

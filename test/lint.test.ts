@@ -143,6 +143,47 @@ describe('lint', () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual(['invalid-filename', 'case-collision']);
   });
 
+  it('checks the names of submodules with the tree rules, and reads nothing of them', async () => {
+    const source: FileSource = {
+      kind: 'custom',
+      files: [
+        { path: 'vendor/aux', mode: '160000' },
+        { path: 'sub', mode: '160000' },
+        { path: 'SUB', mode: '160000' },
+        { path: 'src/a.js', mode: '100644' },
+      ],
+      // A submodule's path is a folder on disk; reading it as a file fails, which must not count against the run.
+      readFile: async (file) => (file === 'src/a.js' ? '' : null),
+    };
+    const result = await lint('.', { source });
+    expect(result.diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([
+      ['case-collision', 'SUB'],
+      ['invalid-filename', 'vendor/aux'],
+    ]);
+    expect(result.filesChecked).toBe(1);
+    expect(result.unreadable).toBe(0);
+  });
+
+  it('lists a file that is in the middle of a merge conflict once', async () => {
+    const root = await project({ 'shared.txt': 'one\ntwo\nthree\n' });
+    const git = (args: string[]) =>
+      run('git', ['-c', 'user.name=winlint', '-c', 'user.email=winlint@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
+    await git(['commit', '-q', '-m', 'base']);
+    await git(['checkout', '-q', '-b', 'side']);
+    await writeFile(path.join(root, 'shared.txt'), 'one\nfrom side\nthree\n');
+    await git(['commit', '-q', '-a', '-m', 'side']);
+    await git(['checkout', '-q', '-']);
+    await writeFile(path.join(root, 'shared.txt'), 'one\nfrom main\nthree\n');
+    await git(['commit', '-q', '-a', '-m', 'main']);
+    // The merge stops with a conflict, and git then lists the file three times in its index: once per side.
+    await git(['merge', 'side']).catch(() => null);
+    const index = await git(['ls-files', '--stage']);
+    expect(index.stdout.trim().split('\n').filter((line) => line.endsWith('\tshared.txt'))).toHaveLength(3);
+    const result = await lint(root);
+    expect(result.sourceKind).toBe('git');
+    expect(await rulesIn(root)).toEqual([]);
+  });
+
   it('checks .sh line endings against .gitattributes', async () => {
     const bare = await project({ 'scripts/build.sh': '#!/bin/sh\nnpm run build\n' });
     expect(await rulesIn(bare)).toEqual(['crlf-shell-script']);
@@ -166,6 +207,13 @@ describe('lint', () => {
     expect(await rulesIn(root)).toEqual(['crlf-shell-script']);
     await writeFile(path.join(root, '.gitattributes'), '*.sh text eol=lf\n');
     expect(await rulesIn(root)).toEqual([]);
+  });
+
+  it('reads a .gitattributes in a subfolder from the working tree too, staged or not', async () => {
+    const root = await project({ 'scripts/build.sh': '#!/bin/sh\n', 'tools/deploy.sh': '#!/bin/sh\n', '.gitattributes': '*.sh eol=crlf\n' });
+    expect((await lint(root)).diagnostics.map((diagnostic) => diagnostic.location.file)).toEqual(['scripts/build.sh', 'tools/deploy.sh']);
+    await writeFile(path.join(root, 'scripts/.gitattributes'), '*.sh text eol=lf\n');
+    expect((await lint(root)).diagnostics.map((diagnostic) => diagnostic.location.file)).toEqual(['tools/deploy.sh']);
   });
 
   it('lints a folder reached through a junction or symbolic link', async () => {

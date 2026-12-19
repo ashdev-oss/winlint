@@ -54,16 +54,23 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
 
   const { config } = await loadConfig(root, options.configPath);
   const source = options.source ?? (await loadFileSource(root));
-  const files = source.files.filter((file) => !/(^|\/)node_modules\//.test(file.path) && file.mode !== '160000');
+  // A submodule is a folder on disk but one line in git's list. Nothing reads it, yet its name belongs to the tree rules.
+  const listed = source.files.filter((file) => !/(^|\/)node_modules\//.test(file.path));
+  const files = listed.filter((file) => file.mode !== '160000');
   const levels: Partial<Record<RuleId, RuleLevel>> = { ...config.rules, ...options.rules };
   const isIgnored = createIgnoreMatcher([...(config.ignore ?? []), ...(options.ignore ?? [])]);
   const maxPathLength = options.maxPathLength ?? config.maxPathLength ?? DEFAULT_MAX_PATH_LENGTH;
 
   const inspectable = files.filter((file) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path));
-  // Git reads the root file from the working tree, staged or not, and so does winlint. Files in
-  // subfolders are taken from the file list, because there are only ever a few of them.
-  const tracked = files.filter((file) => file.path.endsWith('/.gitattributes')).map((file) => file.path);
-  const attributePaths = [...new Set(['.gitattributes', ...tracked])];
+  // Git reads a .gitattributes from the working tree, staged or not, and so does winlint: the root
+  // file, and the ones in the folders above shell scripts, which are the only files they decide about.
+  const folders = new Set(['']);
+  for (const file of files) {
+    for (let slash = file.path.endsWith('.sh') ? file.path.indexOf('/') : -1; slash !== -1; slash = file.path.indexOf('/', slash + 1)) {
+      folders.add(file.path.slice(0, slash + 1));
+    }
+  }
+  const attributePaths = [...folders].map((folder) => `${folder}.gitattributes`);
   const texts = await readAll(source, [...attributePaths, ...inspectable.map((file) => file.path)]);
   const attributes = collectGitattributes(
     attributePaths.flatMap((path) => {
@@ -72,7 +79,7 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
     }),
   );
 
-  const diagnostics: Diagnostic[] = checkTree(files, { maxPathLength, attributes });
+  const diagnostics: Diagnostic[] = checkTree(listed, { maxPathLength, attributes });
   const workflows: { path: string; text: string }[] = [];
   let filesChecked = 0;
   let unreadable = 0;

@@ -1,4 +1,4 @@
-import { diagnostic } from '../diagnostic.js';
+import { clip, diagnostic } from '../diagnostic.js';
 import { isLfProtected, type AttributeFiles } from '../gitattributes.js';
 import type { Diagnostic, FileEntry } from '../types.js';
 
@@ -11,11 +11,15 @@ export interface TreeOptions {
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\..*)?$/i;
 const FORBIDDEN_CHARS = /[<>:"|?*\u0000-\u001f]/;
 
+/** The longest name that NTFS, ext4 and APFS all take. */
+const LONGEST_NAME = 255;
+
 /** Describes why Windows can't create one segment of a path, or returns null if it can. */
 export function invalidSegment(segment: string): string | null {
   if (FORBIDDEN_CHARS.test(segment)) return 'contains a character Windows forbids in file names (< > : " | ? *)';
   if (/[. ]$/.test(segment)) return 'ends with a dot or a space, which Windows strips from file names';
   if (RESERVED_NAME.test(segment)) return 'is a reserved device name on Windows';
+  if (segment.length > LONGEST_NAME) return `has ${segment.length} characters, and no file system takes a name longer than ${LONGEST_NAME}`;
   return null;
 }
 
@@ -55,6 +59,28 @@ function checkCaseCollisions(files: readonly FileEntry[]): Diagnostic[] {
       }),
     );
   }
+
+  // A file can also be in the way of a folder that differs from it only by letter case: `docs` and `Docs/a.md`.
+  const byKey = new Map(files.map((file) => [file.path.toLowerCase(), file.path]));
+  const reported = new Set<string>();
+  for (const file of files) {
+    for (let slash = file.path.indexOf('/'); slash !== -1; slash = file.path.indexOf('/', slash + 1)) {
+      const folder = file.path.slice(0, slash);
+      const inTheWay = byKey.get(folder.toLowerCase());
+      if (inTheWay === undefined || inTheWay === folder) continue;
+      const pair = [inTheWay, folder].sort().join('\n');
+      if (reported.has(pair)) continue;
+      reported.add(pair);
+      diagnostics.push(
+        diagnostic(
+          'case-collision',
+          `\`${inTheWay}\` differs from the folder \`${folder}\` only by letter case. Windows and macOS checkouts can hold either the file or the folder, not both, so \`${folder}\` can't be created on checkout.`,
+          { file: inTheWay },
+          { suggestion: 'Rename the file or the folder so that they differ by more than case.', evidence: `${inTheWay}  |  ${folder}/` },
+        ),
+      );
+    }
+  }
   return diagnostics;
 }
 
@@ -66,7 +92,8 @@ function checkFilenames(files: readonly FileEntry[], maxPathLength: number): Dia
       diagnostics.push(
         diagnostic(
           'invalid-filename',
-          `\`${file.path}\` can't be checked out on Windows: "${invalid}" ${invalidSegment(invalid)}.`,
+          // A name that is too long to quote: it is cut, and its length is given by the reason.
+          `\`${file.path}\` can't be checked out on Windows: "${clip(invalid, 40)}" ${invalidSegment(invalid)}.`,
           { file: file.path },
           {
             suggestion:
@@ -98,7 +125,7 @@ function checkSymlinks(files: readonly FileEntry[]): Diagnostic[] {
         'symlink',
         `\`${file.path}\` is a symlink. Without Developer Mode or admin rights, Git checks it out on Windows as a plain text file holding the target path.`,
         { file: file.path },
-        { suggestion: 'Avoid symlinks in the repository, or tell Windows users to enable Developer Mode.' },
+        { suggestion: 'Avoid symlinks in the repository, or tell Windows users to turn on Developer Mode before they clone: Git decides then whether it can create symlinks.' },
       ),
     );
 }

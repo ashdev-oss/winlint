@@ -35,11 +35,24 @@ export async function gitFileSource(root: string): Promise<FileSource | null> {
   if (stdout.trim() === '') return null;
 
   const files: FileEntry[] = [];
+  const settled = new Set<string>();
+  // A file that is in the middle of a merge conflict is listed once per side, at stages 1 to 3.
+  const conflicted = new Map<string, FileEntry>();
   for (const record of stdout.split('\0')) {
     const tab = record.indexOf('\t');
     if (tab === -1) continue;
-    const [mode = ''] = record.slice(0, tab).split(' ');
-    files.push({ path: record.slice(tab + 1), mode });
+    const [mode = '', , stage = '0'] = record.slice(0, tab).split(' ');
+    const file: FileEntry = { path: record.slice(tab + 1), mode };
+    if (stage === '0') {
+      files.push(file);
+      settled.add(file.path);
+    } else {
+      conflicted.set(file.path, file);
+    }
+  }
+  // Only the settled form is a file. One that has no settled form yet is still looked at, once.
+  for (const [path, file] of conflicted) {
+    if (!settled.has(path)) files.push(file);
   }
   return { kind: 'git', files, readFile: reader(root) };
 }

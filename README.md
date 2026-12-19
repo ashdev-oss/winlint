@@ -109,12 +109,12 @@ npm runs scripts in `cmd.exe` on Windows and in `sh` everywhere else. These rule
 
 ### The repository's file list
 
-These rules look at what git tracks, so they work no matter which platform winlint runs on.
+These rules look at what git tracks, so they work no matter which platform winlint runs on. A file that is in the middle of a merge conflict counts once, and the names of submodules are checked like file names.
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
-| `case-collision` | error | `src/Utils.js` and `src/utils.js`, or `Utils/a.js` and `utils/a.js`. Windows and macOS checkouts keep only one |
-| `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.` |
+| `case-collision` | error | `src/Utils.js` and `src/utils.js`, or `Utils/a.js` and `utils/a.js`. Windows and macOS checkouts keep only one. Also a file in the way of a folder that differs only by case, such as `docs` and `Docs/` |
+| `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.`. Also names longer than 255 characters, which every file system refuses |
 | `long-path` | warning | Paths over 200 characters, close to Windows' 260 limit |
 | `symlink` | warning | Tracked symlinks, which become text files on Windows without Developer Mode |
 | `crlf-shell-script` | warning | A `.sh` file that `.gitattributes` doesn't force to LF |
@@ -167,6 +167,8 @@ winlint works without configuration. To change its behaviour, add a `.winlintrc.
 | `maxPathLength` | Where the `long-path` rule starts |
 
 Patterns in `ignore` and command-line options are merged with the config file.
+
+`ignore` patterns are matched the way git matches them. So `dist/*` followed by `!dist/keep/` leaves what is inside `dist/keep` in, and on Windows and macOS letter case doesn't matter, as on their file systems. That goes for git's corners too: a pattern is read as bytes, and inside a bracket expression letter case counts as written, so there `[A-Z]` matches `a` while `[Q]` matches nothing, as it does for git.
 
 ### Silencing one line
 
@@ -231,6 +233,7 @@ Add the step to a job that already runs on `ubuntu-latest`. winlint finds Window
 - **Static only.** winlint reads files and runs nothing from your project. It can tell you that `rm` doesn't exist on Windows, not whether your tests pass there.
 - **It assumes npm's default shell.** If your project sets `script-shell` in `.npmrc`, or only supports development inside WSL, the script rules describe problems you don't have. Turn those rules off in the configuration.
 - **Recognising platform checks is a heuristic.** Code behind `if (process.platform === 'win32')`, a constant such as `isWindows`, `test.runIf(isWindows)(…)` or an enclosing function that mentions the platform is left alone. Anything more elaborate can produce a finding that doesn't apply to you. Silence it with a comment.
+- **One thing about its patterns differs from git.** `.gitignore` and `.gitattributes` patterns are matched as git matches them. That was checked against git itself, on thousands of generated patterns as well as by hand. The difference: a pattern with many wildcards isn't matched against a long file name, because that can take minutes. At worst a file it would have left out is looked at, or one it would have let back in stays out.
 - **No automatic fixes yet.** Every finding says how to fix it, but winlint doesn't edit files.
 
 ## Use it from code
