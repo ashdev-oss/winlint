@@ -41,7 +41,14 @@ const PLUGINS: Record<string, ParserOptions['plugins'][]> = {
   '.mts': TS,
   '.cts': TS,
   '.tsx': TSX,
+  // Single-file components. Which set fits is decided per file, from the script tag's `lang`.
+  '.vue': JS,
+  '.svelte': JS,
+  '.astro': TS,
 };
+const COMPONENT = new Set(['.vue', '.svelte', '.astro']);
+const SCRIPT_TAG = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/g;
+const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 const TEST_FOLDER =
   /(?:^|\/)(?:tests?|__tests__|testdata|test-data|test-utils|test-helpers|__fixtures__|fixtures?|__mocks__|e2e|spec|testing|integrations?|test-d|__test-d__|benchmarks?|examples?|demos?|playgrounds?|[\w.-]*[-_.]tests?|[a-z0-9]+Tests?)\//;
@@ -58,7 +65,53 @@ const MAYBE_FINDING_NAMED = /\bHOME\b/;
 const PLATFORM_KEY = /^(?:'|")?(?:linux|mac|macos|darwin|win32|windows|posix|unix|freebsd|openbsd|aix|sunos)(?:'|")?$/i;
 /** Names a condition uses when it tells platforms apart: process.platform, isWindows, os.platform()… */
 const PLATFORM_MENTION =
-  /platform|win32|\bwindows\b|[a-z_.](?:win32|win|windows|linux|mac|darwin|posix|unix)\b|\b(?:linux|darwin|macos|mac|posix|unix)\b/i;
+  /platform|win32|\bwindows(?:_nt)?\b|is_window\b|[a-z_.](?:win32|win|windows|linux|mac|darwin|posix|unix)\b|\b(?:linux|darwin|macos|mac|posix|unix)\b/i;
+/** `path.posix` and `path.win32` are path helpers, not platform checks. */
+const PATH_HELPER = /\bpath\s*\.\s*(?:posix|win32)\b/g;
+/** Rules about commands that only exist on Windows. In code that only runs there, those commands are right. */
+const WINDOWS_ONLY = new Set<RuleId>(['windows-command', 'windows-script']);
+/** Where code runs, as far as the conditions around it say. `nowhere` is code that no platform reaches. */
+type Runs = 'anywhere' | 'windows' | 'elsewhere' | 'unknown' | 'nowhere';
+/** Platforms as bits: 1 is Windows and 2 is every other platform. */
+const ON_WINDOWS = 1;
+const ON_OTHERS = 2;
+const EVERYWHERE = ON_WINDOWS | ON_OTHERS;
+/** The platforms code can run on: from the ones it certainly runs on to the ones it can. */
+type Reach = [number, number];
+/**
+ * What a condition says about platforms: where it holds, and where it fails. `[0, EVERYWHERE]`
+ * for both is a condition that can't be read.
+ */
+interface Condition {
+  holds: Reach;
+  fails: Reach;
+}
+/** Node types that hold a function body. */
+const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod', 'ClassPrivateMethod']);
+const ANYWHERE: Reach = [0, EVERYWHERE];
+const UNREADABLE: Condition = { holds: ANYWHERE, fails: ANYWHERE };
+/** A condition that holds exactly on these platforms. */
+const holdsOn = (platforms: number): Condition => {
+  const fails = EVERYWHERE & ~platforms;
+  return { holds: [platforms, platforms], fails: [fails, fails] };
+};
+const both = (a: Condition, b: Condition): Condition => ({
+  holds: [a.holds[0] & b.holds[0], a.holds[1] & b.holds[1]],
+  fails: [a.fails[0] | b.fails[0], a.fails[1] | b.fails[1]],
+});
+const either = (a: Condition, b: Condition): Condition => ({
+  holds: [a.holds[0] | b.holds[0], a.holds[1] | b.holds[1]],
+  fails: [a.fails[0] & b.fails[0], a.fails[1] & b.fails[1]],
+});
+/** Where a branch runs. What can run anywhere may, what can only run somewhere else never runs on Windows. */
+const runsOn = ([least, most]: Reach): Runs =>
+  most === 0 ? 'nowhere' : least === 0 && most === EVERYWHERE ? 'unknown' : most === EVERYWHERE ? 'anywhere' : most === ON_WINDOWS ? 'windows' : 'elsewhere';
+/** A value compared with the platform: `process.platform === "win32"`, `platform.startsWith("win")`. */
+const WINDOWS_NAME = /^['"]?(?:win|win32|windows|windows_nt)['"]?$/i;
+const OTHER_NAME = /^['"]?(?:linux|darwin|mac|macos|posix|unix|freebsd|openbsd|netbsd|aix|sunos|android|cygwin)['"]?$/i;
+/** A flag that holds the answer: `isWindows`, `isMac`. */
+const WINDOWS_FLAG = /^(?:is[_]?windows(?:nt)?|is[_]?win32|is[_]?win|is_window|windows|win32|on[_]?windows)$/i;
+const OTHER_FLAG = /^(?:is[_]?(?:linux|mac|macos|darwin|posix|unix|bsd|freebsd|android|ios)|(?:linux|darwin|macos|posix|unix|bsd|android))$/i;
 
 const SKIPPED_KEYS = new Set([
   'loc',
@@ -94,6 +147,40 @@ export function isSourceFile(path: string): boolean {
   if (path.endsWith('.d.ts')) return false;
   const dot = path.lastIndexOf('.');
   return dot !== -1 && Object.hasOwn(PLUGINS, path.slice(dot).toLowerCase());
+}
+
+/**
+ * The script of a single-file component, with the template blanked out. Each
+ * blanked character is replaced by a space and line breaks are kept, so every
+ * position in the result is the position in the file.
+ */
+function componentScript(extension: string, file: string): { code: string; typescript: boolean } | null {
+  const code = file.split('');
+  const blank = (from: number, to: number): void => {
+    for (let i = Math.max(0, from); i < Math.min(to, code.length); i++) if (code[i] !== '\n') code[i] = ' ';
+  };
+  let typescript = extension === '.astro';
+  let found = false;
+
+  // Astro's front matter, between two --- lines at the top, is TypeScript.
+  const matter = FRONT_MATTER.exec(file);
+  if (matter && matter.index === 0) {
+    found = true;
+    const start = matter[0].indexOf('\n') + 1;
+    let closing = start + matter[1]!.length;
+    blank(0, start);
+    while (file[closing] === '\r' || file[closing] === '\n') closing++;
+    blank(closing, matter[0].length);
+  }
+
+  for (const match of file.matchAll(SCRIPT_TAG)) {
+    const content = match.index + match[0].indexOf('>') + 1;
+    found = true;
+    if (/\blang\s*=\s*["']?tsx?\b/i.test(match[1] ?? '')) typescript = true;
+    blank(match.index, content);
+    blank(content + match[2]!.length, match.index + match[0].length);
+  }
+  return found ? { code: code.join(''), typescript } : null;
 }
 
 /** Reports whether a file holds tests, their fixtures, or example and benchmark code. */
@@ -261,8 +348,17 @@ function isCmdShim(command: string): boolean {
 }
 
 /** Lints one JavaScript or TypeScript file. */
-export function lintSource(path: string, text: string): Diagnostic[] {
-  const attempts = PLUGINS[path.slice(path.lastIndexOf('.')).toLowerCase()];
+export function lintSource(path: string, file: string): Diagnostic[] {
+  const extension = path.slice(path.lastIndexOf('.')).toLowerCase();
+  let attempts = PLUGINS[extension];
+  // For a component, only the script is code. It takes the plugin set its `lang` asks for.
+  if (attempts && COMPONENT.has(extension)) {
+    const script = componentScript(extension, file);
+    if (!script) return [];
+    attempts = script.typescript ? TSX : JS;
+    file = script.code;
+  }
+  const text = file;
   if (!attempts || !(MAYBE_FINDING.test(text) || MAYBE_FINDING_NAMED.test(text))) return [];
 
   let program: AstNode | null = null;
@@ -372,16 +468,35 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     return silenced(lines[line - 2], /^next-$/) || silenced(lines[line - 1], /^$/);
   };
 
+  // For reading conditions: comments are blanked out, because a mention of a platform in one
+  // says nothing about the code, and path.posix is a path helper, not a platform check.
+  const blanked = text.split('');
+  for (const comment of (program.comments ?? []) as AstNode[]) {
+    for (let i = comment.start; i < comment.end; i++) if (blanked[i] !== '\n') blanked[i] = ' ';
+  }
+  const code = blanked.join('');
+  const read = (node: AstNode): string => code.slice(node.start, node.end).replace(PATH_HELPER, '');
+  const codeSlice = (node: AstNode | null | undefined): string => (node ? read(node) : '');
+
   const diagnostics: Diagnostic[] = [];
+  // The nodes that already carry a finding, so that one call isn't reported twice for the same text.
+  const reported = new WeakSet<AstNode>();
   const report = (rule: RuleId, message: string, node: AstNode, suggestion?: string): void => {
     if (leaveAlone && rule !== 'spawn-cmd') return;
-    const line = node.loc?.start.line;
-    const column = node.loc?.start.column;
+    // A template literal is reported at its backtick.
+    const located = node.type === 'TemplateElement' ? (parents.get(node) ?? node) : node;
+    // Code that no platform reaches has no problem, and in code that only runs on
+    // Windows, a Windows-only command is the right one to use.
+    const runs = whereItRuns(node);
+    if (runs === 'nowhere' || (WINDOWS_ONLY.has(rule) && runs === 'windows')) return;
+    const line = located.loc?.start.line;
+    const column = located.loc?.start.column;
     if (line !== undefined && disabledOn(line, rule)) return;
+    reported.add(node);
     diagnostics.push(
       diagnostic(rule, message, { file: path, line, column: column === undefined ? undefined : column + 1 }, {
         suggestion,
-        evidence: clip(slice(node)),
+        evidence: clip(slice(located)),
       }),
     );
   };
@@ -394,45 +509,199 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     if (!isNode(part)) return false;
     let result = mentionsPlatform.get(part);
     if (result === undefined) {
-      result = PLATFORM_MENTION.test(slice(part));
+      result = PLATFORM_MENTION.test(read(part));
       mentionsPlatform.set(part, result);
     }
     return result;
   };
+  // For deciding whether a function was written with platforms in mind, a comment counts as well as
+  // code. For reading a condition it doesn't: a mention of a platform in one says nothing about the code.
+  const platformAware = (part: unknown): boolean => isNode(part) && PLATFORM_MENTION.test(text.slice(part.start, part.end).replace(PATH_HELPER, ''));
+
+  /** Reads a simple condition: one that isn't built from others with `!`, `&&` or `||`. */
+  const simpleCondition = (node: AstNode): Condition => {
+    let text = read(node).replace(/\s+/g, '');
+    // Peel brackets round the whole condition, as in `(isWindows)`.
+    let opened = 0;
+    while (text.startsWith('(')) {
+      opened++;
+      text = text.slice(1);
+    }
+    for (; opened > 0 && text.endsWith(')'); opened--) text = text.slice(0, -1);
+    const named = (name: string): number | undefined => (WINDOWS_NAME.test(name) ? ON_WINDOWS : OTHER_NAME.test(name) ? ON_OTHERS : undefined);
+    // Something that holds the platform: `process.platform`, `os.type()`, `flags.isWindows`.
+    const holder = '(?:[\\w$]+\\.)*[\\w$]+(?:\\(\\))?';
+    const compared = new RegExp(`^${holder}(===|==|!==|!=)(['"])([^'"]+)\\2$`).exec(text);
+    const reversed = new RegExp(`^(['"])([^'"]+)\\1(===|==|!==|!=)${holder}$`).exec(text);
+    const part = new RegExp(`^${holder}\\.(?:startsWith|includes)\\((['"])([^'"]+)\\1\\)?$`).exec(text);
+    const alone = /^(['"])([^'"]+)\1$/.exec(text);
+    const flag = text.split('.').pop()!;
+    let platforms: number | undefined;
+    if (compared) platforms = named(compared[3]!);
+    else if (reversed) platforms = named(reversed[2]!);
+    else if (part) platforms = named(part[2]!);
+    else if (alone) platforms = named(alone[2]!);
+    else if (/^\[[^\]]*\]\.includes\((?:[\w$]+\.)*[\w$]+\)$/.test(text)) {
+      // `['win32', 'darwin'].includes(process.platform)`
+      platforms = 0;
+      for (const item of text.slice(1, text.indexOf(']')).split(',')) {
+        const one = /^(['"])([^'"]+)\1$/.exec(item);
+        const ofOne = one ? named(one[2]!) : undefined;
+        if (ofOne === undefined) {
+          platforms = undefined;
+          break;
+        }
+        platforms |= ofOne;
+      }
+    } else if (/^\/\^win[^/]*\/[a-z]*\.test\((?:[\w$]+\.)*[\w$]+\)$/i.test(text)) platforms = ON_WINDOWS;
+    else if (/^(?:[\w$]+\.)*[\w$]+$/.test(text)) platforms = WINDOWS_FLAG.test(flag) ? ON_WINDOWS : OTHER_FLAG.test(flag) ? ON_OTHERS : undefined;
+    // `!==` and `!=` hold everywhere but on the platform named.
+    const negative = compared ? compared[1] === '!==' || compared[1] === '!=' : reversed?.[3] === '!==' || reversed?.[3] === '!=';
+    return platforms === undefined ? UNREADABLE : holdsOn(negative ? (EVERYWHERE & ~platforms) : platforms);
+  };
+
+  /** Reads a condition: where does it hold, and where does it fail? */
+  const conditionOf = (test: AstNode): Condition => {
+    const node = unwrap(test);
+    if (!node) return UNREADABLE;
+    if (node.type === 'UnaryExpression' && node.operator === '!') {
+      const inner = conditionOf(node.argument as AstNode);
+      return { holds: inner.fails, fails: inner.holds };
+    }
+    if (node.type === 'LogicalExpression' && node.operator === '&&') return both(conditionOf(node.left as AstNode), conditionOf(node.right as AstNode));
+    if (node.type === 'LogicalExpression' && node.operator === '||') return either(conditionOf(node.left as AstNode), conditionOf(node.right as AstNode));
+    return simpleCondition(node);
+  };
+
+  const isExit = (node: AstNode): boolean =>
+    node.type === 'ReturnStatement' || node.type === 'ThrowStatement' || (node.type === 'CallExpression' && /^process\s*\.\s*exit\s*\(/.test(codeSlice(node)));
+  const skipsRest = (node: AstNode): boolean => isExit(node) || node.type === 'BreakStatement' || node.type === 'ContinueStatement';
 
   /**
-   * True when the surrounding code already tells platforms apart: an `if`,
-   * ternary, `&&` or switch on the platform, or an enclosing function that
-   * mentions the platform anywhere.
+   * True when nothing after the statement runs in the same block: it returns, throws,
+   * exits the process or, unless `leaving` is given, breaks out of the block.
    */
-  const platformGuarded = (node: AstNode): boolean => {
+  const leaves = (statement: unknown, leaving: (node: AstNode) => boolean = skipsRest): boolean => {
+    const node = unwrap(statement as AstNode | null);
+    if (!node) return false;
+    if (node.type === 'ExpressionStatement') return leaves(node.expression, leaving);
+    // `if (a) return; else if (b) return;` leaves when both of its branches do.
+    if (node.type === 'IfStatement') return leaves(node.consequent, leaving) && !!node.alternate && leaves(node.alternate, leaving);
+    if (node.type === 'BlockStatement') return leaves(node.body?.[node.body.length - 1], leaving);
+    return leaving(node);
+  };
+
+  /**
+   * What an earlier statement in a block says about the statements after it. When
+   * one of its branches leaves on some platforms, the rest runs on the others: after
+   * `if (isWindows) process.exit()` they run off Windows. `null` when the statement
+   * says nothing, `unknown` when it does in a way that can't be read.
+   */
+  const afterStatement = (statement: AstNode): Runs | null => {
+    const expression = statement.type === 'ExpressionStatement' ? (unwrap(statement.expression) ?? statement) : statement;
+    // `isWindows || process.exit()` leaves the rest to run where isWindows holds, and `isWindows && process.exit()` where it fails.
+    if (expression.type === 'LogicalExpression') {
+      if (!mentions(expression.left) || !leaves(expression.right)) return null;
+      const condition = conditionOf(expression.left as AstNode);
+      return runsOn(expression.operator === '||' ? condition.holds : condition.fails);
+    }
+    if (expression.type === 'IfStatement') {
+      // An exit that has nothing to do with the platform says nothing.
+      if (!mentions(expression.test)) return null;
+      const thenLeaves = leaves(expression.consequent);
+      const elseLeaves = !!expression.alternate && leaves(expression.alternate);
+      if (!(thenLeaves || elseLeaves)) return null;
+      const condition = conditionOf(expression.test as AstNode);
+      // The rest runs where the branch that leaves doesn't.
+      if (thenLeaves && elseLeaves) return 'nowhere';
+      return runsOn(thenLeaves ? condition.fails : condition.holds);
+    }
+    // From which platforms a switch that says something about them leaves through one of its cases can't be told.
+    const leavesFromCase = (expression.cases ?? []).some((one: AstNode) => (one.consequent ?? []).some((part: AstNode) => leaves(part, isExit)));
+    const aboutPlatforms = mentions(expression.discriminant) || (expression.cases ?? []).some((one: AstNode) => mentions(one.test));
+    return expression.type === 'SwitchStatement' && leavesFromCase && aboutPlatforms ? 'unknown' : null;
+  };
+
+  /**
+   * Where the code around a node runs, as far as the conditions around it say.
+   * An `if`, ternary, `&&`, switch or test filter on the platform decides it, and
+   * so does an earlier statement in the same block that leaves for one platform.
+   */
+  const workOut = (node: AstNode): Runs => {
+    let switchCase: AstNode | null = null;
+    let inFunction = false;
     for (let child = node, parent = parents.get(node) ?? null; parent; child = parent, parent = parents.get(parent) ?? null) {
-      const condition =
-        parent.type === 'IfStatement' || parent.type === 'ConditionalExpression'
-          ? parent.test
-          : parent.type === 'LogicalExpression'
-            ? parent.left
-            : parent.type === 'SwitchStatement'
-              ? parent.discriminant
-              : undefined;
-      if (mentions(condition)) return true;
+      if (parent.type === 'SwitchCase') switchCase = parent;
+      if (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') {
+        if (child === parent.test || !mentions(parent.test)) continue;
+        // One branch runs where the condition holds and the other where it fails.
+        const condition = conditionOf(parent.test as AstNode);
+        return runsOn(child === parent.consequent ? condition.holds : condition.fails);
+      }
+
+      if (parent.type === 'LogicalExpression') {
+        // `a && b` runs b where a holds, `a || b` where it fails.
+        if (child !== parent.right || !mentions(parent.left)) continue;
+        const condition = conditionOf(parent.left as AstNode);
+        return runsOn(parent.operator === '||' ? condition.fails : condition.holds);
+      }
+
       // `{ linux: () => ['/usr/bin/x'], win32: () => […] }`: the key says which platform the value is for.
-      if ((parent.type === 'ObjectProperty' || parent.type === 'ObjectMethod') && parent.key !== child && PLATFORM_KEY.test(slice(parent.key))) {
-        return true;
+      if ((parent.type === 'ObjectProperty' || parent.type === 'ObjectMethod') && parent.key !== child && PLATFORM_KEY.test(codeSlice(parent.key))) {
+        return WINDOWS_NAME.test(codeSlice(parent.key)) ? 'windows' : 'elsewhere';
       }
+
       // `test.runIf(isWindows)(() => { … })` and `it.skipIf(!isMac)(…)`
-      if (
-        (parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression') &&
-        /\.(?:runIf|skipIf)\s*\(/.test(slice(parent.callee)) &&
-        PLATFORM_MENTION.test(slice(parent.callee))
-      ) {
-        return true;
+      if ((parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression') && /\.(?:runIf|skipIf)\s*\(/.test(slice(parent.callee))) {
+        const inner = unwrap(parent.callee);
+        const member = inner?.type === 'CallExpression' ? unwrap(inner.callee) : null;
+        const isMember = member !== null && (member.type === 'MemberExpression' || member.type === 'OptionalMemberExpression');
+        const method = isMember ? propertyName(member.property, member.computed === true) : null;
+        const condition = inner?.type === 'CallExpression' ? unwrap(inner.arguments?.[0]) : null;
+        if (method !== 'runIf' && method !== 'skipIf') continue;
+        // A filter that has nothing to do with the platform says nothing.
+        if (!condition || !mentions(condition)) continue;
+        const filter = conditionOf(condition);
+        // runIf(x) runs where x holds and skipIf(x) where it fails.
+        return runsOn(method === 'runIf' ? filter.holds : filter.fails);
       }
-      if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod'].includes(parent.type) && mentions(parent.body)) {
-        return true;
+
+      if (parent.type === 'SwitchStatement' && mentions(parent.discriminant)) {
+        // Only a `case` that names a platform says which one.
+        const test = switchCase?.test;
+        return isNode(test) ? runsOn(conditionOf(test).holds) : 'unknown';
+      }
+
+      // What an earlier statement in the same block leaves to the ones after it. What leaves a block
+      // outside the function around the node doesn't reach into the function.
+      if (!inFunction && (parent.type === 'BlockStatement' || parent.type === 'Program') && Array.isArray(parent.body)) {
+        const statements = parent.body as AstNode[];
+        for (let index = statements.indexOf(child) - 1; index >= 0; index--) {
+          const after = afterStatement(statements[index]!);
+          if (after !== null) return after;
+        }
+      }
+
+      if (FUNCTIONS.has(parent.type)) {
+        inFunction = true;
+        // A function that says anything about platforms may only be called on some of them.
+        if (platformAware(parent.body)) return 'unknown';
       }
     }
-    return false;
+    return 'anywhere';
+  };
+
+  const known = new WeakMap<AstNode, Runs>();
+  const whereItRuns = (node: AstNode): Runs => {
+    let runs = known.get(node);
+    if (runs === undefined) known.set(node, (runs = workOut(node)));
+    return runs;
+  };
+
+  /** True when a finding about how things break on Windows doesn't apply to the code around a node. */
+  const platformGuarded = (node: AstNode): boolean => {
+    const runs = whereItRuns(node);
+    return runs !== 'windows' && runs !== 'anywhere';
   };
 
   const mentionsHome = (part: unknown): boolean => isNode(part) && /\bHOME\b/.test(slice(part));
@@ -475,8 +744,28 @@ export function lintSource(path: string, text: string): Diagnostic[] {
 
   const isProcessEnv = (node: AstNode | null): boolean => {
     if (!node || (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression')) return false;
+    const env = propertyName(node.property, node.computed === true) === 'env';
     const object = unwrap(node.object);
-    return object?.type === 'Identifier' && object.name === 'process' && propertyName(node.property, node.computed === true) === 'env';
+    if (object?.type === 'Identifier') return env && object.name === 'process';
+    // `globalThis.process.env` and `window.process.env`
+    if (!object || (object.type !== 'MemberExpression' && object.type !== 'OptionalMemberExpression')) return false;
+    const holder = unwrap(object.object);
+    return (
+      env &&
+      propertyName(object.property, object.computed === true) === 'process' &&
+      holder?.type === 'Identifier' &&
+      ['globalThis', 'window', 'global'].includes(holder.name)
+    );
+  };
+
+  // `split(':')` or `split(/:/)`
+  const splitsOnColon = (argument: AstNode | undefined): boolean =>
+    argument?.type === 'StringLiteral' ? argument.value === ':' : argument?.type === 'RegExpLiteral' ? argument.pattern === ':' : false;
+
+  // The call an argument belongs to, when it already has a finding of its own.
+  const reportedCall = (parent: AstNode | null): boolean => {
+    const owner = parent?.type === 'ArrayExpression' ? (parents.get(parent) ?? null) : parent;
+    return owner !== null && reported.has(owner);
   };
 
   const checkSpawner = (node: AstNode, name: string): void => {
@@ -510,7 +799,13 @@ export function lintSource(path: string, text: string): Diagnostic[] {
       if (!guarded) reportShell(analyzeScript([file.text, ...args].join(' '), { where: `${name}() with a shell runs it in cmd.exe` }), node);
       return;
     }
-    if (guarded) return;
+    if (guarded) {
+      // Code that never runs on Windows can only trip over a command that exists nowhere else.
+      if (whereItRuns(node) !== 'elsewhere') return;
+      const problem = !unclear && !file.dynamic ? commandProblem(file.text, args, `${name}() looks the command up on PATH`, [], 'direct') : null;
+      if (problem && WINDOWS_ONLY.has(problem.rule)) report(problem.rule, problem.message, node, problem.suggestion);
+      return;
+    }
 
     if (!unclear && !file.dynamic && isCmdShim(file.text)) {
       const base = file.text.replace(/\\/g, '/').split('/').pop() ?? file.text;
@@ -519,7 +814,10 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         'spawn-cmd',
         `${name}() can't start it there: ${what}, and Node refuses to launch .cmd and .bat files without a shell.`,
         node,
-        "Pass { shell: true }, or run the package's JavaScript entry point with process.execPath.",
+        // Node 24 warns against passing arguments together with a shell, because they are only concatenated.
+        args.length > 0
+          ? "Run the package's JavaScript entry point with process.execPath, or pass { shell: true } with the whole command as one string. Node 24 warns against arguments together with a shell."
+          : "Pass { shell: true }, or run the package's JavaScript entry point with process.execPath.",
       );
       return;
     }
@@ -533,6 +831,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     if (node.type === 'StringLiteral' || (node.type === 'TemplateElement' && parent?.quasis?.[0] === node)) {
       const value: unknown = node.type === 'StringLiteral' ? node.value : node.value?.cooked;
       // A string with a * or a space in it is a pattern or a sentence, not a path, and a lone "~/" is a prefix being tested.
+      // An argument of a call that already has a finding has been dealt with.
       if (
         !leaveAlone &&
         typeof value === 'string' &&
@@ -540,6 +839,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
         value !== '~/' &&
         !/[*\s]/.test(value) &&
         !isModuleSpecifier(node, parent) &&
+        !reportedCall(parent) &&
         !platformGuarded(node)
       ) {
         report('posix-path', `"${clip(value, 60)}" is a POSIX path that Windows doesn't have.`, node, 'Use os.tmpdir() and the other os and path helpers.');
@@ -548,8 +848,9 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     }
 
     if (node.type === 'ObjectPattern') {
-      // `const { HOME } = process.env`
-      if (parent?.type === 'VariableDeclarator' && isProcessEnv(unwrap(parent.init))) {
+      // `const { HOME } = process.env`, or as a parameter: `function f({ HOME } = process.env)`
+      const init = parent?.type === 'VariableDeclarator' ? parent.init : parent?.type === 'AssignmentPattern' ? parent.right : undefined;
+      if (isProcessEnv(unwrap(init))) {
         for (const property of node.properties ?? []) {
           // `const { HOME = os.homedir() } = process.env` copes with it being undefined.
           const fallsBack = property.type === 'ObjectProperty' && property.value?.type === 'AssignmentPattern';
@@ -582,8 +883,7 @@ export function lintSource(path: string, text: string): Diagnostic[] {
       if (
         object &&
         ['split', 'join'].includes(propertyName(callee.property, callee.computed === true) ?? '') &&
-        first?.type === 'StringLiteral' &&
-        first.value === ':' &&
+        splitsOnColon(first) &&
         PATH_ON_ENV.test(slice(object)) &&
         !platformGuarded(node)
       ) {
@@ -597,9 +897,16 @@ export function lintSource(path: string, text: string): Diagnostic[] {
     const args = node.arguments ?? [];
 
     if (target.module === CHILD_PROCESS && (target.name === 'exec' || target.name === 'execSync')) {
-      if (platformGuarded(node)) return;
       const command = staticString(args[0]);
-      if (command) reportShell(analyzeScript(command.text, { where: `${target.name}() runs its command in cmd.exe` }), node);
+      if (!command) return;
+      const findings = analyzeScript(command.text, { where: `${target.name}() runs its command in cmd.exe` });
+      // Code that never runs on Windows can only trip over a command that exists nowhere else. When the
+      // platform logic around the call can't be read, there is nothing to say either way.
+      const runs = whereItRuns(node);
+      reportShell(
+        runs === 'elsewhere' ? findings.filter((finding) => WINDOWS_ONLY.has(finding.rule)) : runs === 'windows' || runs === 'anywhere' ? findings : [],
+        node,
+      );
     } else if (target.module === CHILD_PROCESS && SPAWNERS.has(target.name)) {
       checkSpawner(node, target.name);
     } else if (

@@ -132,7 +132,9 @@ These rules parse the code and follow imports, so a function that merely happens
 | `home-env` | warning | `process.env.HOME`, which is undefined on Windows |
 | `path-delimiter` | warning | `process.env.PATH.split(':')`. Windows separates entries with `;` |
 
-Commands inside `exec()` and `execSync()` are checked with the script rules above.
+Commands inside `exec()` and `execSync()` are checked with the script rules above. So is the `<script>` block of a `.vue` or `.svelte` file, and the front matter of an `.astro` file.
+
+winlint follows the platform checks around a call. A POSIX command inside `if (process.platform === 'win32')` is reported, because that code runs on Windows. The same command in the `else` branch isn't, and neither is `taskkill` in the first branch: on the platforms where that code runs, each is the right command. When it can't read a check, or when a function says something about platforms that the checks around the call don't settle, it stays out rather than guess.
 
 winlint stays out of test files, fixtures, examples and benchmarks: by folder (`test/`, `__tests__/`, `fixtures/`, `benchmarks/`, `examples/`, `…-tests/`) or by name (`*.test.ts`, `*.spec.js`, `*-test.ts`). Tests usually run where they are known to work, and their fixtures hold such paths on purpose. It also stays out of code written for another platform, by folder (`mac/`, `linux/`, `posix/`) or by file name (`LinuxUpdater.ts`, `WaylandDisplayServer.ts`). The exception is `spawn-cmd`, which fails wherever the call runs. The same goes for a `package.json` inside a test folder: it is a fixture, and its scripts aren't linted.
 
