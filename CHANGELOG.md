@@ -2,9 +2,9 @@
 
 winlint follows [Semantic Versioning](https://semver.org/). New rules are added in minor versions, because a new rule can report findings that a project didn't have before.
 
-## 0.1.0 - 2026-12-14
+## 0.1.0 - 2026-12-20
 
-First release. The source is on GitHub. The package isn't published to npm yet.
+First release. The package is on npm as `winlint`, and the source is on GitHub.
 
 - 29 rules in four groups: npm scripts, the repository file list, JavaScript and TypeScript source, and continuous integration.
 - In npm scripts, a command called through a path with forward slashes (`node_modules/.bin/tsc`) is reported: cmd.exe can't run it. So are cmd.exe's own `if exist`, `for %i in` and `set X=Y`, the shell built-ins `true`, `exec`, `nohup` and `command`, and a line break wherever it comes.
