@@ -1,6 +1,7 @@
 import type { Writable } from 'node:stream';
 import { HELP, VERSION, parseArgs } from './args.js';
 import { WinlintError } from './config.js';
+import { applyBaseline, createBaseline, loadBaseline } from './baseline.js';
 import { lint } from './lint.js';
 import { formatGithub, formatJson, formatRules, formatText } from './reporter.js';
 
@@ -38,6 +39,11 @@ export async function main(argv: readonly string[], io: StandardStreams = { out:
       rules: options.rules,
       maxPathLength: options.maxPathLength,
     });
+    if (options.createBaseline) {
+      io.out.write(JSON.stringify(createBaseline(result), null, 2) + '\n');
+      return 0;
+    }
+    if (options.baselinePath) result = applyBaseline(result, await loadBaseline(options.baselinePath));
   } catch (error) {
     const message = error instanceof WinlintError ? error.message : error instanceof Error ? error.message : String(error);
     io.err.write(`winlint: ${message}\n`);
@@ -47,6 +53,10 @@ export async function main(argv: readonly string[], io: StandardStreams = { out:
   const report = { color: options.color, quiet: options.quiet };
   io.out.write(options.format === 'json' ? formatJson(result) : options.format === 'github' ? formatGithub(result, report) : formatText(result, report));
 
+  if (options.requireCompleteScan && result.coverage.issues.length) {
+    io.err.write('winlint: Incomplete scan; see coverage issues in the report.\n');
+    return 2;
+  }
   if (result.counts.error > 0) return 1;
   if (options.maxWarnings !== undefined && result.counts.warning > options.maxWarnings) {
     const warnings = result.counts.warning;

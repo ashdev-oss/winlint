@@ -38,6 +38,7 @@ const SAMPLES: Record<RuleId, () => { rule: RuleId; severity: Severity }[]> = {
   'tilde-path': () => script('cd ~/project && npm test'),
   'redirect-dev-null': () => script('node x.js > /dev/null'),
   'case-collision': () => tree('src/Utils.js', 'src/utils.js'),
+  'directory-case-merge': () => tree('Docs/a.md', 'docs/b.md'),
   'invalid-filename': () => tree('src/nul.txt'),
   'long-path': () => tree(`src/${'a'.repeat(210)}.ts`),
   'symlink': () => checkTree([file('docs', '120000')], { maxPathLength: 200, attributes: new Map() }),
@@ -52,8 +53,8 @@ const SAMPLES: Record<RuleId, () => { rule: RuleId; severity: Severity }[]> = {
 };
 
 describe('rules', () => {
-  it('has 29 rules', () => {
-    expect(RULES).toHaveLength(29);
+  it('has 30 rules', () => {
+    expect(RULES).toHaveLength(30);
   });
 
   it('has unique ids', () => {

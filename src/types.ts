@@ -24,6 +24,7 @@ export type RuleId =
   | 'redirect-dev-null'
   // The repository's file list
   | 'case-collision'
+  | 'directory-case-merge'
   | 'invalid-filename'
   | 'long-path'
   | 'symlink'
@@ -66,11 +67,20 @@ export interface FileEntry {
   mode: string;
 }
 
+/** Why a file (or a directory) could not be fully inspected. */
+export type CoverageReason = 'unreadable' | 'unsafe-path' | 'too-large' | 'parse-failure' | 'invalid-json' | 'unlisted-directory' | 'custom-script-shell';
+export interface CoverageIssue { file: string; reason: CoverageReason }
+export type FileRead = { text: string } | { reason: 'missing' | 'unreadable' | 'unsafe-path' | 'too-large' };
+export interface ScanCoverage { issues: CoverageIssue[]; excluded: number }
+
 export interface FileSource {
   kind: 'git' | 'filesystem' | 'custom';
   files: FileEntry[];
   /** Returns the file's text, or null when it can't be read. */
   readFile(path: string): Promise<string | null>;
+  /** Optional detailed status for integrations; built-in sources provide it. */
+  readFileChecked?(path: string): Promise<FileRead>;
+  coverageIssues?: CoverageIssue[];
 }
 
 export type RuleOverrides = Partial<Record<RuleId, RuleLevel>>;
@@ -99,4 +109,7 @@ export interface LintResult {
   unreadable: number;
   diagnostics: Diagnostic[];
   counts: Record<Severity, number>;
+  /** Coverage of files in the selected scope, not proof of absence of all platform bugs. */
+  coverage: ScanCoverage;
+  baseline?: { suppressed: number };
 }

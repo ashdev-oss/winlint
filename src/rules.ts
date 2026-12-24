@@ -139,6 +139,13 @@ export const RULES: readonly RuleMeta[] = [
     fix: 'Rename one of them; Windows and macOS checkouts can hold only one',
   },
   {
+    id: 'directory-case-merge',
+    severity: 'warning',
+    area: 'tree',
+    description: 'Differently cased directory names merge on case-insensitive filesystems',
+    fix: 'Choose one spelling consistently for the directory and imports',
+  },
+  {
     id: 'invalid-filename',
     severity: 'error',
     area: 'tree',

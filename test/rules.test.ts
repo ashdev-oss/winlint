@@ -88,7 +88,7 @@ describe('checkTree', () => {
       maxPathLength: 200,
       attributes: noAttributes,
     });
-    expect(diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['case-collision', 'Utils/a.js']]);
+    expect(diagnostics.map((diagnostic) => [diagnostic.rule, diagnostic.location.file])).toEqual([['case-collision', 'Utils/a.js'], ['directory-case-merge', 'Src/b.js']]);
     expect(diagnostics[0]?.message).toBe(
       '`Utils/a.js` differs from `utils/a.js` only by letter case. Windows and macOS checkouts can hold only one of them, so one is lost on checkout.',
     );

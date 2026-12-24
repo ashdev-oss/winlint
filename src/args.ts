@@ -17,6 +17,9 @@ Options
       --rule <id>=<level>    Set a rule to error, warning, info or off (repeatable)
       --max-path-length <n>  Flag paths longer than n characters (default: 200)
       --max-warnings <n>     Exit with 1 when there are more than n warnings
+      --create-baseline      Write a baseline of current findings to stdout
+      --baseline <file>      Report findings not covered by an existing baseline
+      --require-complete-scan Exit with 2 if the in-scope scan was incomplete
       --format <format>      text (default), json or github
       --json                 Same as --format json
       --github               Same as --format github
@@ -29,7 +32,7 @@ Options
 Exit codes
   0  no errors, and warnings within the limit
   1  errors found
-  2  invalid usage
+  2  invalid usage, failed scan or strict coverage failure
 `;
 
 export interface Options {
@@ -39,6 +42,9 @@ export interface Options {
   rules: Partial<Record<RuleId, RuleLevel>>;
   maxPathLength?: number;
   maxWarnings?: number;
+  baselinePath?: string;
+  createBaseline: boolean;
+  requireCompleteScan: boolean;
   format: Format;
   quiet: boolean;
   color: boolean;
@@ -49,7 +55,7 @@ export interface Options {
 
 export type ParseResult = { options: Options } | { error: string };
 
-const VALUE_OPTIONS = new Set(['config', 'ignore', 'rule', 'max-path-length', 'max-warnings', 'format']);
+const VALUE_OPTIONS = new Set(['config', 'ignore', 'rule', 'max-path-length', 'max-warnings', 'format', 'baseline']);
 
 function parseRule(text: string): { id: RuleId; level: RuleLevel } | { error: string } {
   const equals = text.indexOf('=');
@@ -73,6 +79,8 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     quiet: false,
     color: process.stdout.isTTY === true && !process.env.NO_COLOR,
     listRules: false,
+    createBaseline: false,
+    requireCompleteScan: false,
     help: false,
     version: false,
   };
@@ -120,6 +128,10 @@ export function parseArgs(argv: readonly string[]): ParseResult {
         if (value === undefined) return { error: `--${name} needs a value.` };
       }
       switch (name) {
+        case 'baseline':
+          if (!value || value.startsWith('--')) return { error: '--baseline needs a file path.' };
+          options.baselinePath = value;
+          break;
         case 'config':
           options.configPath = value;
           break;
@@ -154,6 +166,12 @@ export function parseArgs(argv: readonly string[]): ParseResult {
 
     if (value !== undefined) return { error: `--${name} doesn't take a value.` };
     switch (name) {
+      case 'create-baseline':
+        options.createBaseline = true;
+        break;
+      case 'require-complete-scan':
+        options.requireCompleteScan = true;
+        break;
       case 'help':
         options.help = true;
         break;
@@ -177,6 +195,7 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     }
   }
 
+  if (options.createBaseline && options.baselinePath) return { error: '--create-baseline cannot be used with --baseline.' };
   options.path = positional ?? '.';
   return { options };
 }

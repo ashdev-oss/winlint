@@ -65,7 +65,9 @@ export function formatText(result: LintResult, options: ReportOptions = {}): str
       .filter((part) => !part.startsWith('0 '))
       .join(' and ');
     // With --quiet, a clean sheet means no errors: warnings and info findings are still hidden from it.
-    out.push(hidden ? paint('32', '✔ No errors') + paint('2', `${checked}; ${hidden} hidden`) : paint('32', '✔ No problems found') + checked);
+    const incomplete = result.coverage.issues.length > 0;
+    const noProblems = result.baseline ? 'No new problems found' : 'No problems found';
+    out.push(incomplete ? 'No findings in checked content; scan incomplete' + checked : hidden ? paint('32', '✔ No errors') + paint('2', `${checked}; ${hidden} hidden`) : paint('32', `✔ ${noProblems}`) + checked);
   } else {
     const errors = count(result.counts.error, 'error');
     const warnings = count(result.counts.warning, 'warning');
@@ -79,6 +81,12 @@ export function formatText(result: LintResult, options: ReportOptions = {}): str
   }
   if (result.unreadable > 0) {
     out.push(paint('2', `${count(result.unreadable, 'file')} in the file list couldn't be read, so ${result.unreadable === 1 ? 'its' : 'their'} contents weren't checked.`));
+  }
+  if (result.coverage.excluded) out.push(`Intentionally excluded ${count(result.coverage.excluded, 'file')} from content checks.`);
+  if (result.baseline) out.push(`Baseline suppressed ${count(result.baseline.suppressed, 'finding')}.`);
+  if (result.coverage.issues.length) {
+    out.push(`Incomplete scan: ${count(result.coverage.issues.length, 'coverage issue')}. `);
+    for (const issue of result.coverage.issues) out.push(`  ${plainText(issue.file)}: ${issue.reason}`);
   }
   return `${out.join('\n')}\n`;
 }
@@ -102,6 +110,8 @@ export function formatGithub(result: LintResult, options: ReportOptions = {}): s
     const level = diagnostic.severity === 'info' ? 'notice' : diagnostic.severity;
     return `::${level} ${properties.join(',')}::${escapeData(`${diagnostic.location.file}${script}.${diagnostic.message}${fix}`)}`;
   });
+  for (const issue of result.coverage.issues) lines.push(`::warning title=winlint%3A incomplete scan,file=${escapeProperty(folder + issue.file)}::${escapeData(issue.reason)}`);
+  if (result.baseline) lines.push(`::notice title=winlint%3A baseline::Suppressed ${result.baseline.suppressed} known findings`);
   return lines.length === 0 ? '' : `${lines.join('\n')}\n`;
 }
 

@@ -81,6 +81,29 @@ function checkCaseCollisions(files: readonly FileEntry[]): Diagnostic[] {
       );
     }
   }
+  // Distinct spelling of a directory is a portability problem even if its child names differ.
+  const directorySpellings = new Map<string, Map<string, string>>();
+  for (const file of files) {
+    for (let slash = file.path.indexOf('/'); slash !== -1; slash = file.path.indexOf('/', slash + 1)) {
+      const prefix = file.path.slice(0, slash);
+      const key = prefix.toLowerCase();
+      const variants = directorySpellings.get(key) ?? new Map<string, string>();
+      if (!variants.has(prefix)) variants.set(prefix, file.path);
+      directorySpellings.set(key, variants);
+    }
+  }
+  for (const variants of directorySpellings.values()) {
+    const names = [...variants.keys()].sort();
+    if (names.length < 2) continue;
+    // A child collision is already enough to identify this problem; avoid redundant diagnostics.
+    const prior = diagnostics.some(d => d.evidence?.split('  |  ').some(p => names.some(name => p.startsWith(name + '/'))) &&
+      names.every(name => d.evidence?.split('  |  ').some(p => p.startsWith(name + '/'))));
+    if (prior) continue;
+    diagnostics.push(diagnostic('directory-case-merge',
+      `Directory spellings ${names.map(name => '\x60' + name + '\x60').join(', ')} differ only by case. A case-insensitive checkout merges them.`,
+      { file: variants.get(names[0]!)! },
+      { suggestion: 'Choose one spelling consistently for the directory and its imports.', evidence: names.join('  |  ') }));
+  }
   return diagnostics;
 }
 

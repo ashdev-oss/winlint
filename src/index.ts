@@ -8,4 +8,5 @@ export { collectGitattributes, isLfProtected, parseGitattributes, type Attribute
 export { checkWorkflows } from './rules/ci.js';
 export { CONFIG_FILE, WinlintError, parseConfig, type Config } from './config.js';
 export { formatGithub, formatJson, formatText, type Format } from './reporter.js';
-export type { Diagnostic, FileEntry, FileSource, Location, LintOptions, LintResult, RuleId, RuleLevel, Severity } from './types.js';
+export { createBaseline, applyBaseline, parseBaseline, type Baseline } from './baseline.js';
+export type { CoverageIssue, CoverageReason, FileRead, ScanCoverage, Diagnostic, FileEntry, FileSource, Location, LintOptions, LintResult, RuleId, RuleLevel, Severity } from './types.js';

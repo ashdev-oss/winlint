@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { loadConfig, WinlintError } from './config.js';
-import { isDirectory, loadFileSource, repositoryRoot } from './files.js';
+import { isDirectory, loadFileSource, repositoryRoot, MAX_INPUT_BYTES } from './files.js';
 import { createIgnoreMatcher } from './ignore.js';
 import { collectGitattributes } from './gitattributes.js';
 import { defaultSeverity, isRuleId, normalizeLevel } from './rules.js';
@@ -8,21 +8,22 @@ import { checkWorkflows, isWorkflow } from './rules/ci.js';
 import { checkPackageJson, isPackageJson } from './rules/scripts.js';
 import { isSourceFile, isTestFile, lintSource } from './rules/source.js';
 import { checkTree } from './rules/tree.js';
-import type { Diagnostic, FileSource, LintOptions, LintResult, RuleId, RuleLevel, Severity } from './types.js';
+import type { CoverageIssue, FileRead, Diagnostic, FileSource, LintOptions, LintResult, RuleId, RuleLevel, Severity } from './types.js';
 
 export const DEFAULT_MAX_PATH_LENGTH = 200;
-/** Files larger than this are listed but their content isn't parsed. */
-const MAX_PARSED_SIZE = 2 * 1024 * 1024;
+/** Maximum simultaneous file reads. */
 const CONCURRENCY = 16;
 
-async function readAll(source: FileSource, files: readonly string[]): Promise<Map<string, string>> {
-  const texts = new Map<string, string>();
+async function readAll(source: FileSource, files: readonly string[]): Promise<Map<string, FileRead>> {
+  const texts = new Map<string, FileRead>();
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < files.length) {
       const file = files[next++]!;
-      const text = await source.readFile(file);
-      if (text !== null) texts.set(file, text);
+      const read = source.readFileChecked
+        ? await source.readFileChecked(file)
+        : await source.readFile(file).then((text): FileRead => text === null ? { reason: 'missing' } : Buffer.byteLength(text, 'utf8') > MAX_INPUT_BYTES ? { reason: 'too-large' } : { text });
+      texts.set(file, read);
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker));
@@ -61,42 +62,71 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const isIgnored = createIgnoreMatcher([...(config.ignore ?? []), ...(options.ignore ?? [])]);
   const maxPathLength = options.maxPathLength ?? config.maxPathLength ?? DEFAULT_MAX_PATH_LENGTH;
 
-  const inspectable = files.filter((file) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path));
+  const isRelevant = (file: { path: string }) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path);
+  const relevant = files.filter(isRelevant);
+  const inspectable = relevant.filter(file => !isIgnored(file.path) && !(isPackageJson(file.path) && isTestFile(file.path)));
+  const coverage: CoverageIssue[] = (source.coverageIssues ?? []).filter(issue => !isIgnored(issue.file));
+  const manifestPaths = inspectable.filter(file => isPackageJson(file.path)).map(file => file.path);
+  const npmrcPaths = config.scriptShell === undefined && manifestPaths.length
+    ? [...new Set(['.npmrc', ...manifestPaths.map(file => file.slice(0, -'package.json'.length) + '.npmrc')])]
+    : [];
   // Git reads a .gitattributes from the working tree, staged or not, and so does winlint: the root
   // file, and the ones in the folders above shell scripts, which are the only files they decide about.
   const folders = new Set(['']);
-  for (const file of files) {
+  for (const file of files.filter(file => !isIgnored(file.path))) {
     for (let slash = file.path.endsWith('.sh') ? file.path.indexOf('/') : -1; slash !== -1; slash = file.path.indexOf('/', slash + 1)) {
       folders.add(file.path.slice(0, slash + 1));
     }
   }
   const attributePaths = [...folders].map((folder) => `${folder}.gitattributes`);
-  const texts = await readAll(source, [...attributePaths, ...inspectable.map((file) => file.path)]);
+  const texts = await readAll(source, [...new Set([...attributePaths, ...npmrcPaths, ...inspectable.map((file) => file.path)])]);
   const attributes = collectGitattributes(
     attributePaths.flatMap((path) => {
-      const text = texts.get(path);
-      return text === undefined ? [] : [{ path, text }];
+      const read = texts.get(path);
+      if (read && 'text' in read) return [{ path, text: read.text }];
+      if (read && read.reason !== 'missing') coverage.push({ file: path, reason: read.reason });
+      return [];
     }),
   );
 
-  const diagnostics: Diagnostic[] = checkTree(listed, { maxPathLength, attributes });
+  // Only disclose the presence of a project script-shell directive, never its raw value or
+  // other .npmrc content (which may include credentials).
+  const shellUncertain = new Set<string>();
+  for (const file of npmrcPaths) {
+    const read = texts.get(file);
+    if (read && 'text' in read) {
+      if (/^\s*script-shell\s*=/im.test(read.text)) shellUncertain.add(file);
+    } else if (read && read.reason !== 'missing') shellUncertain.add(file);
+  }
+  let explicitlyExcludedScripts = 0;
+  const diagnostics: Diagnostic[] = checkTree(listed.filter(file => !isIgnored(file.path)), { maxPathLength, attributes });
   const workflows: { path: string; text: string }[] = [];
   let filesChecked = 0;
   let unreadable = 0;
 
   for (const file of inspectable) {
-    const text = texts.get(file.path);
-    // A package.json under a test folder is a fixture: its scripts are data, not commands anyone runs.
-    if (isPackageJson(file.path) && isTestFile(file.path)) continue;
-    if (text === undefined) {
+    const read = texts.get(file.path);
+    if (!read || 'reason' in read) {
       // Listed, but gone from the working tree or not readable.
-      unreadable++;
+      const reason = !read || read.reason === 'missing' ? 'unreadable' : read.reason;
+      if (reason === 'unreadable') unreadable++;
+      coverage.push({ file: file.path, reason });
       continue;
     }
-    filesChecked++;
-    if (isPackageJson(file.path)) diagnostics.push(...checkPackageJson(file.path, text));
+    const beforeCoverage = coverage.length;
+    const text = read.text;
+    if (isPackageJson(file.path)) {
+      if (config.scriptShell === 'custom') { explicitlyExcludedScripts++; continue; }
+      const localNpmrc = file.path.slice(0, -'package.json'.length) + '.npmrc';
+      if (shellUncertain.has('.npmrc') || shellUncertain.has(localNpmrc)) {
+        coverage.push({ file: file.path, reason: 'custom-script-shell' });
+        continue;
+      }
+      diagnostics.push(...checkPackageJson(file.path, text, () => coverage.push({ file: file.path, reason: 'invalid-json' })));
+    }
     else if (isWorkflow(file.path)) workflows.push({ path: file.path, text });
-    else if (text.length <= MAX_PARSED_SIZE) diagnostics.push(...lintSource(file.path, text));
+    else diagnostics.push(...lintSource(file.path, text, () => coverage.push({ file: file.path, reason: 'parse-failure' })));
+    if (coverage.length === beforeCoverage) filesChecked++;
   }
   const ci = checkWorkflows(workflows);
   if (ci) diagnostics.push(ci);
@@ -132,5 +162,6 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
     unreadable,
     diagnostics: kept,
     counts,
+    coverage: { issues: coverage.sort((a, b) => byText(a.file, b.file) || byText(a.reason, b.reason)), excluded: relevant.length - inspectable.length + explicitlyExcludedScripts },
   };
 }

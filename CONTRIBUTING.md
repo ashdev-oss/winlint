@@ -28,6 +28,7 @@ npm install
 | `npm run test:watch` | Run the tests on every change |
 | `npm run check` | Type-check the source and the tests |
 | `npm run build` | Compile to `dist/` |
+| `npm run smoke:pack` | Build, pack and install the actual tarball in an isolated fixture; exercise the bundled entry point |
 | `npm run fuzz` | Check the reading of patterns against git itself, on random patterns |
 | `node dist/cli.js .` | Lint winlint with itself |
 
@@ -71,7 +72,7 @@ It writes random `.gitignore` files into a scratch repository full of awkward fi
 ## Pull requests
 
 - Add or change tests for the behaviour you're changing.
-- Run `npm run check` and `npm test` before you push.
+- Run `npm run check`, `npm test`, and `npm run smoke:pack` before proposing a release.
 - Keep the diff about one thing.
 
 By contributing, you agree that your contributions are licensed under the MIT License.

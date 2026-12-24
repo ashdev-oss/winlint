@@ -2,6 +2,15 @@
 
 winlint follows [Semantic Versioning](https://semver.org/). New rules are added in minor versions, because a new rule can report findings that a project didn't have before.
 
+## 1.0.0-rc.1 — unreleased candidate
+
+- Disclose incomplete scan coverage, including unreadable, unsupported, unsafe and oversized inputs; strict mode can fail closed on incomplete coverage.
+- Prevent implicit project file reads through symlinks beneath the selected scan root; bounded file reads.
+- Support explicit custom package-script policy and flag uncertain project shell configuration without revealing its contents.
+- Warn about directory spelling merges separately from file-name collisions.
+- Support versioned baseline creation and multiset matching, including duplicate findings and severity changes.
+- Add packed-install smoke tests, candidate validation guidance and security documentation.
+
 ## 0.1.0 - 2026-12-20
 
 First release. The package is on npm as `winlint`, and the source is on GitHub.

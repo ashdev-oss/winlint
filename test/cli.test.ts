@@ -100,6 +100,7 @@ const sample: LintResult = {
   sourceKind: 'git',
   filesChecked: 12,
   unreadable: 0,
+  coverage: { issues: [], excluded: 0 },
   diagnostics: [
     {
       rule: 'posix-command',
@@ -339,7 +340,7 @@ describe('main', () => {
   });
 
   it('prints the version and the rules without linting anything', async () => {
-    expect((await run(['--version'])).stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect((await run(['--version'])).stdout).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\n$/);
     const rules = await run(['--list-rules']);
     expect(rules.code).toBe(0);
     expect(rules.stdout).toContain('posix-command');

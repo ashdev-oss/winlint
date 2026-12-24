@@ -69,7 +69,7 @@ In a run over 28 popular open-source projects in December 2026, 23 had at least 
 
 ## What it checks
 
-winlint has 29 rules in four groups. Each has a default level: errors fail the run, warnings don't, and info findings are suggestions.
+winlint has 30 rules in four groups. Each has a default level: errors fail the run, warnings don't, and info findings are suggestions.
 
 ### npm scripts, and strings handed to `exec()`
 
@@ -104,6 +104,7 @@ These rules look at what git tracks, so they work no matter which platform winli
 | Rule | Level | What it catches |
 | --- | --- | --- |
 | `case-collision` | error | `src/Utils.js` and `src/utils.js`, or `Utils/a.js` and `utils/a.js`. Windows and macOS checkouts keep only one. Also a file in the way of a folder that differs only by case, such as `docs` and `Docs/` |
+| `directory-case-merge` | warning | Directory spellings such as `Docs/a.md` and `docs/b.md` merge on case-insensitive checkouts without necessarily losing a file |
 | `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.`. Also names longer than 255 characters, which every file system refuses |
 | `long-path` | warning | Paths over 200 characters, close to Windows' 260 limit |
 | `symlink` | warning | Tracked symlinks, which become text files on Windows without Developer Mode |
@@ -128,7 +129,45 @@ winlint follows the platform checks around a call. A POSIX command inside `if (p
 
 winlint stays out of test files, fixtures, examples and benchmarks: by folder (`test/`, `__tests__/`, `fixtures/`, `benchmarks/`, `examples/`, `…-tests/`) or by name (`*.test.ts`, `*.spec.js`, `*-test.ts`). Tests usually run where they are known to work, and their fixtures hold such paths on purpose. It also stays out of code written for another platform, by folder (`mac/`, `linux/`, `posix/`) or by file name (`LinuxUpdater.ts`, `WaylandDisplayServer.ts`). The exception is `spawn-cmd`, which fails wherever the call runs. The same goes for a `package.json` inside a test folder: it is a fixture, and its scripts aren't linted.
 
-### Continuous integration
+### Adopt it incrementally (baseline)
+
+Existing repositories may have known portability debt. Generate a baseline only from
+a complete scan, review it, and save it as a tracked file:
+
+```sh
+npx winlint . --create-baseline > winlint-baseline.json
+npx winlint . --baseline winlint-baseline.json --require-complete-scan
+```
+
+The baseline records hashed finding identities and counts, not source text or line
+numbers. An identical finding moved by ordinary line edits remains known; a duplicate
+beyond the saved count or a changed severity/evidence is reported. Renaming a file or
+changing a rule's message may also invalidate an old fingerprint. It cannot prove a
+changed finding is the same underlying bug, and it cannot protect against an untrusted
+modification of the baseline itself. Review baseline changes separately. In CI, use a
+trusted baseline from your intended branch and pin the winlint version or lockfile.
+
+Baseline creation writes only to stdout (your shell redirects it). It rejects incomplete
+scans or a combined baseline/filter request. Ordinary scans do not change files.
+
+## Scan coverage
+
+The JSON report includes `coverage.issues` and `coverage.excluded`.
+Text and GitHub formats report incomplete coverage too. Reasons include unreadable files,
+unsafe linked paths, files over 2 MiB, source parse failures, invalid package JSON,
+unlisted directories and ambiguous project shell settings. `--require-complete-scan`
+returns exit code 2 for incomplete in-scope coverage; this gate does not prove
+the rules detect every possible bug. Explicit exclusions, tests/fixtures and unsupported
+file types are governed by the selected scope. The tool does not execute target source.
+
+If a project or package `.npmrc` contains a `script-shell` assignment,
+manifest script checks are marked uncertain by default, with no config values printed.
+Set `scriptShell: "default"` if you still want default npm shell portability checks;
+set `scriptShell: "custom"` when your documented shell requirement deliberately
+excludes those checks. Global/user npm config, environment overrides, and a package
+manager's full shell semantics are not emulated. Per-script exclusions remain available.
+
+## Continuous integration
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
@@ -157,6 +196,7 @@ winlint works without configuration. To change its behaviour, add a `.winlintrc.
 | `rules` | Levels that override the defaults: `"error"`, `"warning"`, `"info"` or `"off"` |
 | `scripts` | Per npm script: `"off"` silences every rule for it, and a list of rule names silences those |
 | `maxPathLength` | Where the `long-path` rule starts |
+| `scriptShell` | `"default"` explicitly audits npm scripts across the default shells; `"custom"` explicitly excludes manifest scripts from content checks (source checks remain active) |
 
 Patterns in `ignore` and command-line options are merged with the config file.
 
@@ -187,6 +227,9 @@ Options
       --rule <id>=<level>    Set a rule to error, warning, info or off (repeatable)
       --max-path-length <n>  Flag paths longer than n characters (default: 200)
       --max-warnings <n>     Exit with 1 when there are more than n warnings
+      --create-baseline      Write a baseline of current findings to stdout
+      --baseline <file>      Report findings not covered by an existing baseline
+      --require-complete-scan Exit with 2 if the in-scope scan was incomplete
       --format <format>      text (default), json or github
       --json                 Same as --format json
       --github               Same as --format github
@@ -201,32 +244,32 @@ Options
 | --- | --- |
 | 0 | No errors, and warnings within the limit |
 | 1 | Errors found |
-| 2 | Invalid usage, such as an unknown rule or a missing directory |
+| 2 | Invalid usage, failed scan, or incomplete coverage with `--require-complete-scan` |
 
 ## Continuous integration
 
 `--format github` prints [workflow commands](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/workflow-commands-for-github-actions), so each finding shows up as an annotation on the commit or pull request:
 
 ```yaml
-      - run: npx --yes winlint . --format github --max-warnings 0
+      - run: npx --no-install winlint . --format github --require-complete-scan --max-warnings 0
 ```
 
-Add the step to a job that already runs on `ubuntu-latest`. winlint finds Windows problems from any platform.
+Install a pinned winlint development dependency and run `npm ci` first. Add the step to a job that already runs on `ubuntu-latest`. winlint finds Windows problems from any platform.
 
 `--format github` names files relative to the repository, so the step can lint a folder inside a monorepo as well as the repository's root.
 
 ## How it decides what to lint
 
-- **In a git repository**, winlint lints the files in git's index. That matches what other people get when they clone, and it lets winlint see files that the current platform can't create. Stage new files with `git add` to include them.
+- **In a git repository**, winlint uses the index for names and modes, and reads the corresponding working-tree contents. This exposes names the current platform cannot create without pretending staged blobs and working tree are identical. Stage new files with `git add` to include them.
 - **Elsewhere**, it walks the directory, skipping `node_modules`, `.git` and whatever the root `.gitignore` excludes.
 
 ## Limitations
 
 - **Static only.** winlint reads files and runs nothing from your project. It can tell you that `rm` doesn't exist on Windows, not whether your tests pass there.
-- **It assumes npm's default shell.** If your project sets `script-shell` in `.npmrc`, or only supports development inside WSL, the script rules describe problems you don't have. Turn those rules off in the configuration.
+- **Shell and platform assumptions.** The default checks target default npm shells. Project-level shell declarations are disclosed as described above; set an explicit policy for Git Bash/WSL requirements. Environment/user overrides cannot be inferred reliably.
 - **Recognising platform checks is a heuristic.** Code behind `if (process.platform === 'win32')`, a constant such as `isWindows`, `test.runIf(isWindows)(…)` or an enclosing function that mentions the platform is left alone. Anything more elaborate can produce a finding that doesn't apply to you. Silence it with a comment.
 - **One thing about its patterns differs from git.** `.gitignore` and `.gitattributes` patterns are matched as git matches them. That was checked against git itself, on thousands of generated patterns as well as by hand. (`npm run fuzz` in a clone repeats it.) The difference: a pattern with many wildcards isn't matched against a long file name, because that can take minutes. At worst a file it would have left out is looked at, or one it would have let back in stays out.
-- **No automatic fixes yet.** Every finding says how to fix it, but winlint doesn't edit files.
+- **No automatic fixes yet.** Findings suggest next steps; winlint does not edit source. Implicit file reads skip symlinks beneath the selected root. This is a conservative static scan, not a sandbox for concurrently modified hostile files. See [SECURITY.md](SECURITY.md).
 
 ## Use it from code
 

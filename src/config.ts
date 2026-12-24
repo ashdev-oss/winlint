@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { withoutByteOrderMark } from './json.js';
+import { readProjectFile } from './files.js';
 import { isRuleId, normalizeLevel } from './rules.js';
 import type { RuleId, RuleOverrides } from './types.js';
 
@@ -11,6 +12,9 @@ export interface Config {
   rules?: RuleOverrides;
   /** Flag tracked paths longer than this many characters. */
   maxPathLength?: number;
+  /** Package-script policy. "default" audits portability across default npm shells;
+   * "custom" explicitly opts out of package scripts (not child_process source checks). */
+  scriptShell?: 'default' | 'custom';
   /** Per npm script: "off" silences every rule for it, and a list of rule ids silences those rules. */
   scripts?: Record<string, RuleId[] | 'off'>;
 }
@@ -33,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function parseConfig(value: unknown, where: string): Config {
   if (!isRecord(value)) throw new WinlintError(`${where} must contain a JSON object.`);
   for (const key of Object.keys(value)) {
-    if (!['ignore', 'rules', 'maxPathLength', 'scripts'].includes(key)) {
+    if (!['ignore', 'rules', 'maxPathLength', 'scripts', 'scriptShell'].includes(key)) {
       throw new WinlintError(`${where}: unknown option "${key}".`);
     }
   }
@@ -53,6 +57,11 @@ export function parseConfig(value: unknown, where: string): Config {
       throw new WinlintError(`${where}: "maxPathLength" must be a positive whole number.`);
     }
     config.maxPathLength = length;
+  }
+
+  if (value.scriptShell !== undefined) {
+    if (value.scriptShell !== 'default' && value.scriptShell !== 'custom') throw new WinlintError(where + ': "scriptShell" must be "default" or "custom".');
+    config.scriptShell = value.scriptShell;
   }
 
   if (value.rules !== undefined) {
@@ -91,7 +100,9 @@ export function parseConfig(value: unknown, where: string): Config {
 /** Reads the config file, if any. The explicit path is used when given, even if it doesn't exist. */
 export async function loadConfig(root: string, explicit?: string): Promise<{ config: Config; path: string | null }> {
   const file = path.resolve(explicit ?? path.join(root, CONFIG_FILE));
-  const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+  const safe = explicit ? null : await readProjectFile(root, CONFIG_FILE);
+  if (safe && 'reason' in safe && safe.reason !== 'missing') throw new WinlintError(`Couldn't safely read ${file}: ${safe.reason}`);
+  const text = safe ? ('text' in safe ? safe.text : null) : await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     // Only a missing file means "no config". A file that is there but can't be read is a problem worth hearing about.
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
     throw new WinlintError(error.code === 'EISDIR' ? `${file} is a folder, not a config file.` : `Couldn't read ${file}: ${error.message}`);
@@ -108,8 +119,9 @@ export async function loadConfig(root: string, explicit?: string): Promise<{ con
     return { config: parseConfig(parsed, file), path: file };
   }
 
-  const manifest = await readFile(path.join(root, 'package.json'), 'utf8').catch(() => null);
-  if (manifest === null) return { config: {}, path: null };
+  const manifestResult = await readProjectFile(root, 'package.json');
+  if (!('text' in manifestResult)) return { config: {}, path: null };
+  const manifest = manifestResult.text;
   let key: unknown;
   try {
     key = (JSON.parse(withoutByteOrderMark(manifest)) as { winlint?: unknown } | null)?.winlint;

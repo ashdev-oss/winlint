@@ -348,7 +348,7 @@ function isCmdShim(command: string): boolean {
 }
 
 /** Lints one JavaScript or TypeScript file. */
-export function lintSource(path: string, file: string): Diagnostic[] {
+export function lintSource(path: string, file: string, incomplete?: () => void): Diagnostic[] {
   const extension = path.slice(path.lastIndexOf('.')).toLowerCase();
   let attempts = PLUGINS[extension];
   // For a component, only the script is code. It takes the plugin set its `lang` asks for.
@@ -377,10 +377,11 @@ export function lintSource(path: string, file: string): Diagnostic[] {
     } catch (error) {
       // Try the next plugin set, for example Flow for a .js file that isn't plain JavaScript.
       // Anything but a syntax error, such as running out of stack, would defeat that one too.
-      if (!(error instanceof SyntaxError)) return [];
+      if (!(error instanceof SyntaxError)) { incomplete?.(); return []; }
     }
   }
-  if (!program) return [];
+  if (!program) { incomplete?.(); return []; }
+  if (Array.isArray(program.errors) && program.errors.length) incomplete?.();
 
   const parents = new Map<AstNode, AstNode | null>();
   const walk = (root: unknown, rootParent: AstNode | null, visit: (node: AstNode) => void): void => {

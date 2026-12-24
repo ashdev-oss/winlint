@@ -8,13 +8,14 @@ export function isPackageJson(path: string): boolean {
 }
 
 /** Lints the scripts of one package.json file. */
-export function checkPackageJson(path: string, text: string): Diagnostic[] {
+export function checkPackageJson(path: string, text: string, incomplete?: () => void): Diagnostic[] {
   // Editors measure columns from the first real character, so the mark is left out of the positions too.
   const plain = withoutByteOrderMark(text);
   let manifest: unknown;
   try {
     manifest = JSON.parse(plain);
   } catch {
+    incomplete?.();
     return [];
   }
   const scripts = (manifest as { scripts?: unknown } | null)?.scripts;
