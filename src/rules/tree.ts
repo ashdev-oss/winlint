@@ -9,14 +9,14 @@ export interface TreeOptions {
 }
 
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\..*)?$/i;
-const FORBIDDEN_CHARS = /[<>:"|?*\u0000-\u001f]/;
+const FORBIDDEN_CHARS = /[<>:"|?*\\\u0000-\u001f]/;
 
 /** The longest name that NTFS, ext4 and APFS all take. */
 const LONGEST_NAME = 255;
 
 /** Describes why Windows can't create one segment of a path, or returns null if it can. */
 export function invalidSegment(segment: string): string | null {
-  if (FORBIDDEN_CHARS.test(segment)) return 'contains a character Windows forbids in file names (< > : " | ? *)';
+  if (FORBIDDEN_CHARS.test(segment)) return 'contains a character Windows forbids in file names (< > : " | ? *, backslash, or control characters)';
   if (/[. ]$/.test(segment)) return 'ends with a dot or a space, which Windows strips from file names';
   if (RESERVED_NAME.test(segment)) return 'is a reserved device name on Windows';
   if (segment.length > LONGEST_NAME) return `has ${segment.length} characters, and no file system takes a name longer than ${LONGEST_NAME}`;

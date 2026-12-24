@@ -1,6 +1,6 @@
 # Release candidate checklist
 
-The v1.0.0-rc.2 work is a candidate, not a published release. A maintainer must
+The v1.0.0 work is a candidate, not a published release. A maintainer must
 review the exact candidate, resolve material independent-review findings, and
 verify all supported system jobs before authorizing a tag/publish.
 
@@ -9,7 +9,7 @@ verify all supported system jobs before authorizing a tag/publish.
    full-coverage self-lint and packed installation. The packed installation
    deliberately resolves the declared consumer dependencies, so it needs the
    registry or populated npm metadata cache.
-2. Run the six GitHub Actions matrix jobs (Windows, macOS, Linux × Node 22/24)
+2. Run the nine GitHub Actions matrix jobs (Windows, macOS, Linux × Node 22/24/26 LTS)
    against the candidate. A passing older commit is not candidate evidence.
 3. Inspect rule coverage, known limitations, package contents and change log.
    Benchmark selected reproducible cases with known expected results and do not

@@ -1,6 +1,6 @@
 {
   "name": "winlint",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0",
   "description": "Lint a Node project for the things that break on Windows: npm scripts, file names, paths and child_process calls.",
   "license": "MIT",
   "author": "ashdev-oss",
@@ -29,7 +29,9 @@
   },
   "files": [
     "dist",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "docs/VALIDATION.md"
   ],
   "sideEffects": false,
   "scripts": {
@@ -38,7 +40,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "fuzz": "npm run build && node scripts/fuzz-patterns.mjs",
-    "prepublishOnly": "npm run check && npm run test && npm run build",
+    "prepublishOnly": "npm run check && npm test && npm run smoke:pack && node dist/cli.js --require-complete-scan .",
     "smoke:pack": "npm run build && node scripts/smoke-pack.mjs"
   },
   "keywords": [

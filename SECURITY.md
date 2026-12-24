@@ -7,7 +7,7 @@ private reporting channel without reproduction details or sensitive data.
 Winlint is a static analysis tool. It does not intentionally execute scanned
 source, scripts, package-manager hooks or arbitrary target commands. Its Git
 index listing and repository discovery invoke the Git executable from the
-environment; use a trusted Git installation. Built-in project file reads are
+environment; use a trusted Git installation. Index listing explicitly disables Git fsmonitor. The tool reports invalid UTF-8 as incomplete rather than silently replacing bytes. Built-in project file reads are
 bounded and do not follow symlink components below the selected scan root.
 Do not treat winlint as an operating-system sandbox: concurrent directory
 replacement, a hostile process running under the same identity, explicitly

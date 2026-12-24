@@ -350,7 +350,55 @@ export function parseScript(script: string): ParsedScript {
 
 type Push = (rule: RuleId, message: string, suggestion: string, evidence: string) => void;
 
-function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Push): void {
+const MAX_WRAPPER_DEPTH = 8;
+const CONCURRENTLY_FLAGS = new Set(['-k', '--kill-others', '--kill-others-on-fail', '--kill-others-on-success',
+  '-r', '--raw', '--no-color', '--group', '--handle-input']);
+const CONCURRENTLY_VALUES = new Set(['-n', '--names', '-c', '--prefix-colors', '-p', '--prefix', '-s', '--success',
+  '-m', '--max-processes', '--timestamp-format', '--restart-tries', '--restart-delay', '--kill-timeout',
+  '--kill-signal', '--default-input-target', '--hide']);
+
+/** Only known positional literal commands, never labels/option values. An unknown
+ * option makes the interpretation uncertain, so skip nested analysis entirely.
+ */
+function concurrentlyCommands(words: readonly Word[], commandIndex: number): Word[] {
+  let index = commandIndex;
+  if (words[index]?.value === 'npx') {
+    index++;
+    // These npx options do not take a value; do not guess about others.
+    while (['-y', '--yes', '--no'].includes(words[index]?.value ?? '')) index++;
+    if (words[index]?.value === '--') index++;
+  }
+  if (words[index]?.value !== 'concurrently') return [];
+  const commands: Word[] = [];
+  let positional = false;
+  for (let at = index + 1; at < words.length; at++) {
+    const word = words[at]!;
+    if (!positional && word.value === '--' && !word.quoted) { positional = true; continue; }
+    if (!positional && word.value.startsWith('-') && !word.quoted) {
+      const eq = word.value.indexOf('=');
+      const name = eq === -1 ? word.value : word.value.slice(0, eq);
+      if (CONCURRENTLY_FLAGS.has(name)) {
+        if (eq !== -1 && !['true', 'false'].includes(word.value.slice(eq + 1))) return [];
+        continue;
+      }
+      if (CONCURRENTLY_VALUES.has(name)) {
+        if (eq === -1) {
+          const optionValue = words[++at];
+          if (!optionValue || (!optionValue.quoted && optionValue.value.startsWith('-'))) return [];
+        }
+        continue;
+      }
+      return [];
+    }
+    // The outer shell may already expand dynamic values. Stay conservative; the
+    // ordinary around-command checks still account for those variables/quotes.
+    if (word.quoted && !word.singleQuoted && word.raw.startsWith('"') && word.raw.endsWith('"')
+      && !word.hasVariable && !word.hasWindowsVariable && !word.hasSubstitution) commands.push(word);
+  }
+  return commands;
+}
+
+function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Push, depth: number): void {
   const words = command.words;
   const peek = (offset: number): string => words[offset]?.value ?? '';
   // The command's arguments, which some commands only misbehave with when unquoted.
@@ -449,7 +497,7 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
         command.raw,
       );
     }
-    for (const finding of analyzeScript(shellString.value, { where: context.where, variablesHandled: true })) {
+    for (const finding of depth < MAX_WRAPPER_DEPTH ? analyzeScriptAtDepth(shellString.value, { where: context.where, variablesHandled: true }, depth + 1) : []) {
       push(finding.rule, finding.message, finding.suggestion ?? '', command.raw);
     }
     checkAround(true, shellString);
@@ -476,6 +524,14 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
 
   if (commandWord) {
     const keyword = commandWord.value;
+    if (depth < MAX_WRAPPER_DEPTH) {
+      for (const nested of concurrentlyCommands(words, i)) {
+        for (const finding of analyzeScriptAtDepth(nested.value,
+          { where: 'concurrently runs its child command in the platform shell' }, depth + 1)) {
+          push(finding.rule, finding.message, finding.suggestion ?? '', nested.raw);
+        }
+      }
+    }
     const rest = words.slice(i + 1).map((word) => word.value);
     const head = (count: number): string => [keyword, ...rest.slice(0, count)].join(' ');
     if (isCmdSyntax(words.slice(i))) {
@@ -511,6 +567,10 @@ function analyzeCommand(command: SimpleCommand, context: ShellContext, push: Pus
 
 /** Finds what breaks when a shell command line runs in cmd.exe on Windows. */
 export function analyzeScript(script: string, context: ShellContext): ShellFinding[] {
+  return analyzeScriptAtDepth(script, context, 0);
+}
+
+function analyzeScriptAtDepth(script: string, context: ShellContext, depth: number): ShellFinding[] {
   const parsed = parseScript(script);
   const findings: ShellFinding[] = [];
   const push: Push = (rule, message, suggestion, evidence) => {
@@ -554,7 +614,7 @@ export function analyzeScript(script: string, context: ShellContext): ShellFindi
   // After a construct cmd.exe wrote, such as `if not exist x y || z`, the rest belongs to the construct.
   for (const [index, command] of parsed.commands.entries()) {
     if (cmdAt !== -1 && index > cmdAt) break;
-    analyzeCommand(command, context, push);
+    analyzeCommand(command, context, push, depth);
   }
 
   return findings;

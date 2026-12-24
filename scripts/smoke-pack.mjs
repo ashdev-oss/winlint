@@ -14,7 +14,7 @@ const scratch = mkdtempSync(path.join(tmpdir(), 'winlint-packed-'));
 try {
   const packed = JSON.parse(npm(['pack', '--ignore-scripts', '--json', '--pack-destination', scratch], root))[0];
   assert.equal(packed.version, manifest.version);
-  for (const file of ['dist/cli.js', 'dist/index.js', 'dist/index.d.ts', 'README.md', 'LICENSE', 'package.json']) {
+  for (const file of ['dist/cli.js', 'dist/index.js', 'dist/index.d.ts', 'README.md', 'LICENSE', 'SECURITY.md', 'docs/VALIDATION.md', 'package.json']) {
     assert(packed.files.some(item => item.path === file), 'Missing packed file: ' + file);
   }
   assert(!packed.files.some(item => /^(test|src|scripts)\//.test(item.path)), 'Development-only sources leaked into tarball');

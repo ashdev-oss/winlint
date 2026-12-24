@@ -81,6 +81,12 @@ describe('compilePattern', () => {
     expect(matches('a!b.js', 'a!b.js')).toBe(true);
   });
 
+  it('does not turn adjacent literal backslash and pipe into regex alternation', () => {
+    expect(matches('/\\\\|Ä*.*', 'Ä.js')).toBe(false);
+    expect(matches('/\\\\|Ä*.*', '\\|Ä.js')).toBe(true);
+    expect(matches('/\\\\|Ä*.*', 'deep/\\|Ä.js')).toBe(false);
+  });
+
   it('reads a run of stars as git does: `**` where it stands for folders on its own, one `*` anywhere else', () => {
     expect(matches('***', 'src/a.js')).toBe(true);
     expect(matches('a/***/b', 'a/b')).toBe(true);

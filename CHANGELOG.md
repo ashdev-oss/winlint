@@ -2,6 +2,21 @@
 
 winlint follows [Semantic Versioning](https://semver.org/). New rules are added in minor versions, because a new rule can report findings that a project didn't have before.
 
+## 1.0.0 — release candidate (not yet published)
+
+- Consolidate the v1 baseline and strict coverage contracts, package checks, shell
+  policy, and directory spelling checks described in the RC1/RC2 development notes.
+- Resolve child-process and filesystem bindings in lexical scopes without assuming
+  shadowed, reassigned or directly patched module bindings still denote Node APIs.
+- Analyze known, literal quoted concurrently commands while preserving option values
+  and avoiding guesses about unknown options or dynamic arguments.
+- Reject invalid UTF-8 inputs as incomplete, reject literal Windows-invalid separators,
+  bound implicit file reads, and disable Git fsmonitor when listing project files.
+- Fix a Git pattern differential mismatch where adjacent escaped literal backslash and pipe could become an alternation.
+- Add a negative example for every rule, controlled representative platform checks,
+  Node 26 LTS to the supported CI matrix, and include the security policy in the package.
+- Document benchmark scope, support expectations and release checks.
+
 ## 1.0.0-rc.2 — unreleased successor candidate
 
 - Preserve recognized Git inventory failures as incomplete coverage through filesystem fallback.

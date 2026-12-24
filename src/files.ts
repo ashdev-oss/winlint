@@ -3,7 +3,7 @@ import { readdir, realpath, stat, lstat, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { withoutByteOrderMark } from './json.js';
+import { invalidSegment } from './rules/tree.js';
 import { createIgnoreMatcher, parseGitignore } from './ignore.js';
 import type { CoverageIssue, FileEntry, FileRead, FileSource } from './types.js';
 
@@ -17,6 +17,10 @@ export const MAX_INPUT_BYTES = 2 * 1024 * 1024;
  */
 export async function readProjectFile(root: string, file: string): Promise<FileRead> {
   try {
+    if (path.isAbsolute(file)) return { reason: 'unsafe-path' };
+    // Git paths are slash-separated even on Windows. Never reinterpret a literal
+    // backslash, an alternate stream name or a reserved device as another file.
+    if (process.platform === 'win32' && file.split('/').some(segment => invalidSegment(segment) !== null)) return { reason: 'unsafe-path' };
     const base = await realpath(root);
     const target = path.resolve(base, file);
     const relative = path.relative(base, target);
@@ -33,7 +37,7 @@ export async function readProjectFile(root: string, file: string): Promise<FileR
     const resolved = await realpath(target);
     const within = path.relative(base, resolved);
     if (path.isAbsolute(within) || within === '..' || within.startsWith('..' + path.sep)) return { reason: 'unsafe-path' };
-    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const info = await handle.stat();
       if (!info.isFile()) return { reason: 'unsafe-path' };
@@ -46,8 +50,9 @@ export async function readProjectFile(root: string, file: string): Promise<FileR
         if (!bytesRead) break;
         used += bytesRead;
       }
-      if (used > info.size) return { reason: used > MAX_INPUT_BYTES ? 'too-large' : 'unreadable' };
-      return { text: withoutByteOrderMark(buffer.subarray(0, used).toString('utf8')) };
+      if (used !== info.size) return { reason: used > MAX_INPUT_BYTES ? 'too-large' : 'unreadable' };
+      try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used)) }; }
+      catch { return { reason: 'invalid-encoding' }; }
     } finally { await handle.close(); }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -68,13 +73,13 @@ function reader(root: string) {
 export async function gitFileSource(root: string): Promise<FileSource | null> {
   let stdout: string;
   try {
-    const result = await run('git', ['ls-files', '--stage', '-z'], {
+    const result = await run('git', ['-c', 'core.fsmonitor=false', 'ls-files', '--stage', '-z'], {
       cwd: root,
-      encoding: 'utf8',
+      encoding: 'buffer',
       maxBuffer: 256 * 1024 * 1024,
       windowsHide: true,
     });
-    stdout = String(result.stdout);
+    stdout = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.stdout);
   } catch {
     // Distinguish a real repository whose index cannot be listed from a loose folder.
     // The fallback may still provide useful findings, but it cannot certify inventory completeness.

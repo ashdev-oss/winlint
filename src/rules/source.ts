@@ -19,12 +19,22 @@ interface Binding {
 }
 
 interface Bindings {
-  /** Local names bound to a single named import, such as `exec` in `import { exec } from 'child_process'`. */
-  named: Map<string, Binding>;
-  /** Local names bound to a whole module, such as `fs` in `import fs from 'node:fs'`. */
-  namespaces: Map<string, string>;
+  named(name: string): Binding | undefined;
+  namespace(name: string): string | undefined;
+  hasLocal(name: string): boolean;
 }
-
+type KnownBinding = { module: string; name: string | null };
+interface LocalBinding {
+  declaration?: KnownBinding;
+  init?: AstNode;
+  member?: string;
+  ambiguous?: boolean;
+}
+interface LexicalScope {
+  parent: LexicalScope | null;
+  kind: 'program' | 'function' | 'block';
+  locals: Map<string, LocalBinding>;
+}
 /** The `shell` option of a child_process call. `unknown` when its value isn't written out in the call. */
 type ShellOption = true | string | 'decided per platform' | 'unknown' | undefined;
 
@@ -209,7 +219,7 @@ function normalizeModule(name: string): string {
 }
 
 /** When `init` imports a module (import, require or await import), returns its name. */
-function requireModule(init: AstNode | null | undefined): string | null {
+function requireModule(init: AstNode | null | undefined, bindings: Bindings): string | null {
   const awaited = unwrap(init);
   const call = awaited?.type === 'AwaitExpression' ? unwrap(awaited.argument) : awaited;
   if (!call || call.type !== 'CallExpression') return null;
@@ -217,7 +227,7 @@ function requireModule(init: AstNode | null | undefined): string | null {
   if (!argument || argument.type !== 'StringLiteral') return null;
   const callee = unwrap(call.callee);
   if (callee?.type === 'Import') return String(argument.value);
-  if (callee?.type === 'Identifier' && callee.name === 'require') return String(argument.value);
+  if (callee?.type === 'Identifier' && callee.name === 'require' && !bindings.hasLocal('require')) return String(argument.value);
   return null;
 }
 
@@ -229,7 +239,7 @@ function promisified(init: AstNode | null | undefined, bindings: Bindings): Bind
   if (wrapper?.module !== 'util' || wrapper.name !== 'promisify') return null;
   const argument = unwrap(call.arguments?.[0]);
   if (!argument || argument.type !== 'Identifier') return null;
-  const inner = bindings.named.get(argument.name);
+  const inner = bindings.named(argument.name);
   return inner?.module === CHILD_PROCESS ? inner : null;
 }
 
@@ -242,10 +252,10 @@ function moduleOf(object: AstNode | null | undefined, bindings: Bindings): strin
   const node = unwrap(object);
   if (!node) return null;
   if (node.type === 'Identifier') {
-    const namespace = bindings.namespaces.get(node.name);
+    const namespace = bindings.namespace(node.name);
     if (namespace) return namespace;
     // `import { promises as fsp } from 'fs'` binds the promise API under a name of its own.
-    const named = bindings.named.get(node.name);
+    const named = bindings.named(node.name);
     return named?.module === 'fs' && named.name === 'promises' ? 'fs/promises' : null;
   }
   // `fs.promises` and `require('fs').promises`
@@ -253,19 +263,42 @@ function moduleOf(object: AstNode | null | undefined, bindings: Bindings): strin
   if (member && propertyName(node.property, node.computed === true) === 'promises') {
     return moduleOf(node.object, bindings) === 'fs' ? 'fs/promises' : null;
   }
-  const required = requireModule(node);
+  const required = requireModule(node, bindings);
   return required === null ? null : normalizeModule(required);
 }
 
 function resolveCallee(callee: AstNode | null | undefined, bindings: Bindings): Binding | null {
   const node = unwrap(callee);
   if (!node) return null;
-  if (node.type === 'Identifier') return bindings.named.get(node.name) ?? null;
+  if (node.type === 'Identifier') return bindings.named(node.name) ?? null;
   if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return null;
   const module = moduleOf(node.object, bindings);
   if (!module) return null;
   const name = propertyName(node.property, node.computed === true);
   return name === null ? null : { module, name };
+}
+
+/** Binding patterns, including shadowing parameters, are declarations rather than references. */
+function declaredNames(pattern: AstNode | null | undefined): string[] {
+  if (!pattern) return [];
+  const names: string[] = [];
+  const todo: AstNode[] = [pattern];
+  while (todo.length) {
+    const node = todo.pop()!;
+    if (node.type === 'Identifier') names.push(node.name);
+    else if (node.type === 'AssignmentPattern') todo.push(node.left);
+    else if (node.type === 'RestElement') todo.push(node.argument);
+    else if (node.type === 'TSParameterProperty') todo.push(node.parameter);
+    else if (node.type === 'ArrayPattern') {
+      for (const element of node.elements ?? []) if (element) todo.push(element);
+    } else if (node.type === 'ObjectPattern') {
+      for (const property of node.properties ?? []) {
+        if (property.type === 'RestElement') todo.push(property.argument);
+        else if (property.type === 'ObjectProperty') todo.push(property.value);
+      }
+    }
+  }
+  return names;
 }
 
 function staticString(expression: AstNode | null | undefined): { text: string; dynamic: boolean } | null {
@@ -411,49 +444,155 @@ export function lintSource(path: string, file: string, incomplete?: () => void):
   };
   const slice = (node: AstNode | null | undefined): string => (node ? text.slice(node.start, node.end) : '');
 
-  const bindings: Bindings = { named: new Map(), namespaces: new Map() };
+  // Resolve names in lexical scopes. A binding declared in a nested scope cannot
+  // leak out of it; unknown locals shadow known outer imports. Reassigned aliases
+  // are deliberately left unknown rather than pretending to perform data-flow.
+  const top: LexicalScope = { parent: null, kind: 'program', locals: new Map() };
+  const scopes = new Map<AstNode, LexicalScope>();
+  const blockScopes = new Set(['BlockStatement', 'CatchClause', 'ForStatement', 'ForInStatement',
+    'ForOfStatement', 'SwitchStatement', 'ClassDeclaration', 'ClassExpression', 'StaticBlock', 'TSModuleBlock', 'WithStatement']);
+  const lookup = (scope: LexicalScope, name: string): LocalBinding | undefined => {
+    for (let current: LexicalScope | null = scope; current; current = current.parent) {
+      const record = current.locals.get(name);
+      if (record) return record;
+    }
+    return undefined;
+  };
+  const declare = (scope: LexicalScope, name: string, binding: LocalBinding = {}): void => {
+    const prior = scope.locals.get(name);
+    if (prior) prior.ambiguous = true;
+    else scope.locals.set(name, binding);
+  };
+  const declarePattern = (scope: LexicalScope, pattern: AstNode | null | undefined): void => {
+    for (const name of declaredNames(pattern)) declare(scope, name);
+  };
+  const functionScope = (scope: LexicalScope): LexicalScope => {
+    while (scope.kind === 'block' && scope.parent) scope = scope.parent;
+    return scope;
+  };
   walk(program, null, (node) => {
+    const parent = parents.get(node);
+    const outer = parent ? scopes.get(parent) ?? top : top;
+    const scope: LexicalScope = FUNCTIONS.has(node.type)
+      ? { parent: outer, kind: 'function', locals: new Map() }
+      : blockScopes.has(node.type)
+        ? { parent: outer, kind: 'block', locals: new Map() }
+        : outer;
+    scopes.set(node, scope);
+
+    if (FUNCTIONS.has(node.type)) {
+      if (node.type === 'FunctionDeclaration' && node.id) declarePattern(outer, node.id);
+      else if (node.type === 'FunctionExpression' && node.id) declarePattern(scope, node.id);
+      for (const parameter of node.params ?? []) declarePattern(scope, parameter);
+      return;
+    }
+    if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      if (node.id) {
+        if (node.type === 'ClassDeclaration') declarePattern(outer, node.id);
+        declarePattern(scope, node.id);
+      }
+      return;
+    }
+    if (node.type === 'CatchClause') { declarePattern(scope, node.param); return; }
     if (node.type === 'ImportDeclaration') {
       const module = normalizeModule(String(node.source?.value ?? ''));
       for (const specifier of node.specifiers ?? []) {
-        if (specifier.type === 'ImportSpecifier') {
-          bindings.named.set(specifier.local.name, { module, name: propertyName(specifier.imported, false) ?? '' });
-        } else if (specifier.type === 'ImportDefaultSpecifier' || specifier.type === 'ImportNamespaceSpecifier') {
-          bindings.namespaces.set(specifier.local.name, module);
+        if (node.importKind === 'type' || node.importKind === 'typeof' || specifier.importKind === 'type' || specifier.importKind === 'typeof') {
+          declare(scope, specifier.local.name);
+        } else if (specifier.type === 'ImportSpecifier') {
+          declare(scope, specifier.local.name, { declaration: { module, name: propertyName(specifier.imported, false) } });
+        } else {
+          declare(scope, specifier.local.name, { declaration: { module, name: null } });
         }
       }
-    } else if (node.type === 'TSImportEqualsDeclaration') {
-      // `import cp = require('child_process')` in TypeScript
+      return;
+    }
+    if (node.type === 'TSImportEqualsDeclaration') {
       const reference = node.moduleReference;
       const source = reference?.type === 'TSExternalModuleReference' ? reference.expression : reference;
-      if (source?.type === 'StringLiteral' && node.id?.type === 'Identifier') {
-        bindings.namespaces.set(node.id.name, normalizeModule(String(source.value)));
-      }
-    } else if (node.type === 'VariableDeclarator') {
-      // `const run = promisify(exec)` runs its string the same way.
-      const wrapped = promisified(node.init, bindings);
-      if (wrapped) {
-        if (node.id?.type === 'Identifier') bindings.named.set(node.id.name, wrapped);
-        return;
-      }
-      const required = requireModule(node.init);
-      if (required === null) {
-        // `const execSync = require('child_process').execSync`
-        const member = resolveCallee(node.init, bindings);
-        if (member && node.id?.type === 'Identifier') bindings.named.set(node.id.name, member);
-        return;
-      }
-      const module = normalizeModule(required);
       if (node.id?.type === 'Identifier') {
-        bindings.namespaces.set(node.id.name, module);
-      } else if (node.id?.type === 'ObjectPattern') {
-        for (const property of node.id.properties ?? []) {
-          const name = property.type === 'ObjectProperty' && property.value?.type === 'Identifier' ? propertyName(property.key, property.computed === true) : null;
-          if (name !== null) bindings.named.set(property.value.name, { module, name });
-        }
+        const known = source?.type === 'StringLiteral' && node.importKind !== 'type'
+          ? { declaration: { module: normalizeModule(String(source.value)), name: null } } : {};
+        declare(scope, node.id.name, known);
       }
+      return;
+    }
+    if (node.type === 'VariableDeclarator') {
+      const where = parent?.type === 'VariableDeclaration' && parent.kind === 'var' ? functionScope(scope) : scope;
+      const init = isNode(node.init) ? node.init : undefined;
+      if (node.id?.type === 'Identifier') { declare(where, node.id.name, init ? { init } : {}); return; }
+      // The simple destructuring form is provable when its initializer resolves to a module.
+      if (node.id?.type === 'ObjectPattern') {
+        for (const property of node.id.properties ?? []) {
+          const member = property.type === 'ObjectProperty' ? propertyName(property.key, property.computed === true) : null;
+          if (init && member !== null && property.value?.type === 'Identifier') {
+            declare(where, property.value.name, { init, member });
+          } else declarePattern(where, property.type === 'RestElement' ? property.argument : property.value);
+        }
+      } else declarePattern(where, node.id);
     }
   });
+
+  // Mark mutations only after all declarations exist (hoisting and shadowing
+  // are visible even if the declaration appears later in the file).
+  walk(program, null, (node) => {
+    const target = node.type === 'AssignmentExpression' ? node.left
+      : node.type === 'UpdateExpression' ? node.argument
+      : (node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type !== 'VariableDeclaration' ? node.left : null;
+    if (!target) return;
+    const scope = scopes.get(node) ?? top;
+    const left = unwrap(target);
+    const names = declaredNames(left);
+    // A namespace object may have been patched by an assignment. Do not assume
+    // its original module members after a direct property mutation.
+    if (left?.type === 'MemberExpression' && left.object?.type === 'Identifier') names.push(left.object.name);
+    for (const name of names) {
+      const binding = lookup(scope, name);
+      if (binding) binding.ambiguous = true;
+    }
+  });
+
+  const resolved = new Map<LocalBinding, KnownBinding | null>();
+  const resolving = new Set<LocalBinding>();
+  const bindingsAt = (node: AstNode): Bindings => {
+    const scope = scopes.get(node) ?? top;
+    const resolveName = (name: string): KnownBinding | null => {
+      const binding = lookup(scope, name);
+      if (!binding || binding.ambiguous || resolving.has(binding) || resolving.size >= 128) return null;
+      if (resolved.has(binding)) return resolved.get(binding) ?? null;
+      if (binding.declaration) return binding.declaration;
+      if (!binding.init) return null;
+      resolving.add(binding);
+      try {
+        const context = bindingsAt(binding.init);
+        let known: KnownBinding | null = null;
+        if (binding.member !== undefined) {
+          const module = moduleOf(binding.init, context);
+          if (module) known = { module, name: binding.member };
+        } else {
+          const wrapped = promisified(binding.init, context) ?? resolveCallee(binding.init, context);
+          if (wrapped) known = wrapped;
+          else {
+            const module = moduleOf(binding.init, context);
+            if (module) known = { module, name: null };
+          }
+        }
+        resolved.set(binding, known);
+        return known;
+      } finally { resolving.delete(binding); }
+    };
+    return {
+      named: name => {
+        const known = resolveName(name);
+        return known && known.name !== null ? { module: known.module, name: known.name } : undefined;
+      },
+      namespace: name => {
+        const known = resolveName(name);
+        return known && known.name === null ? known.module : undefined;
+      },
+      hasLocal: name => lookup(scope, name) !== undefined,
+    };
+  };
 
   // Tests and example code run where they are known to work, and code written for another platform
   // never runs on Windows, so both are left alone. spawn-cmd is the exception: it fails everywhere.
@@ -893,7 +1032,7 @@ export function lintSource(path: string, file: string, incomplete?: () => void):
       }
     }
 
-    const target = resolveCallee(node.callee, bindings);
+    const target = resolveCallee(node.callee, bindingsAt(node));
     if (!target) return;
     const args = node.arguments ?? [];
 

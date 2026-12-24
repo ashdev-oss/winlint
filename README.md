@@ -5,7 +5,7 @@
 
 **Lint a Node project for the things that break on Windows.**
 
-winlint reads a repository and reports what will fail on a Windows machine: npm scripts that use `rm`, `cp` or `NODE_ENV=test`, files that can't be checked out there, hard-coded `/tmp` paths, `spawn()` calls that can't start `npm`, and more. Every finding comes with a fix.
+winlint reads a repository and reports what will fail on a Windows machine: npm scripts that use `rm`, `cp` or `NODE_ENV=test`, files that can't be checked out there, hard-coded `/tmp` paths, `spawn()` calls that can't start `npm`, and more. Findings include suggested remedies; winlint does not rewrite project files.
 
 It runs on every platform and it never executes your code, so maintainers on macOS and Linux can catch Windows breakage before a Windows user reports it.
 
@@ -15,7 +15,7 @@ It runs on every platform and it never executes your code, so maintainers on mac
 npx winlint .
 ```
 
-That's all. There is nothing to configure and nothing to install. Needs Node.js 22 or later.
+That's all. There is nothing to configure and nothing to install. Needs Node.js 22 or later. The supported CI matrix covers Node.js 22, 24 and 26 LTS on Windows, macOS and Linux. Other versions and unusual host environments are not guaranteed.
 
 To keep a project clean, add it as a development dependency:
 
@@ -105,14 +105,14 @@ These rules look at what git tracks, so they work no matter which platform winli
 | --- | --- | --- |
 | `case-collision` | error | `src/Utils.js` and `src/utils.js`, or `Utils/a.js` and `utils/a.js`. Windows and macOS checkouts keep only one. Also a file in the way of a folder that differs only by case, such as `docs` and `Docs/` |
 | `directory-case-merge` | warning | Directory spellings such as `Docs/a.md` and `docs/b.md` merge on case-insensitive checkouts without necessarily losing a file |
-| `invalid-filename` | error | Names Windows can't create: `aux.json`, `nul.txt`, `what?.md`, `readme.`. Also names longer than 255 characters, which every file system refuses |
+| `invalid-filename` | error | Names Windows can't create, including literal backslashes: `aux.json`, `nul.txt`, `what?.md`, `readme.`. Also names longer than 255 characters, which every file system refuses |
 | `long-path` | warning | Paths over 200 characters, close to Windows' 260 limit |
 | `symlink` | warning | Tracked symlinks, which become text files on Windows without Developer Mode |
 | `crlf-shell-script` | warning | A `.sh` file that `.gitattributes` doesn't force to LF |
 
 ### JavaScript and TypeScript source
 
-These rules parse the code and follow imports, so a function that merely happens to be called `exec` is left alone.
+These rules parse code and resolve common lexical import and require bindings. They intentionally avoid guessing names that are shadowed, reassigned or dynamically supplied; interprocedural control/data flow and arbitrary wrapper functions are outside the supported analysis.
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ These rules parse the code and follow imports, so a function that merely happens
 | `home-env` | warning | `process.env.HOME`, which is undefined on Windows |
 | `path-delimiter` | warning | `process.env.PATH.split(':')`. Windows separates entries with `;` |
 
-Commands inside `exec()` and `execSync()` are checked with the script rules above. So is the `<script>` block of a `.vue` or `.svelte` file, and the front matter of an `.astro` file.
+Commands inside `exec()` and `execSync()` are checked with the script rules above. Literal double-quoted child commands of `concurrently` (including the common npx form) are analysed when their options are understood; unknown options, dynamic arguments, and deep nesting are deliberately not guessed. So is the `<script>` block of a `.vue` or `.svelte` file, and the front matter of an `.astro` file.
 
 winlint follows the platform checks around a call. A POSIX command inside `if (process.platform === 'win32')` is reported, because that code runs on Windows. The same command in the `else` branch isn't, and neither is `taskkill` in the first branch: on the platforms where that code runs, each is the right command. When it can't read a check, or when a function says something about platforms that the checks around the call don't settle, it stays out rather than guess.
 
@@ -233,7 +233,7 @@ scans or a combined baseline/filter request. The loader accepts UTF-8 (with or w
 
 The JSON report includes `coverage.issues` and `coverage.excluded`.
 Text and GitHub formats report incomplete coverage too. Reasons include unreadable files,
-unsafe linked paths, files over 2 MiB, source parse failures, invalid package JSON,
+unsafe linked paths, files over 2 MiB, source parse failures, invalid UTF-8, invalid package JSON,
 unlisted directories, ambiguous project shell settings and Git inventory failures. A corrupted/unreadable index in a recognized Git worktree may trigger a fallback filesystem scan, but is always recorded as incomplete, even with broad exclusions. `--require-complete-scan`
 returns exit code 2 for incomplete in-scope coverage; this gate does not prove
 the rules detect every possible bug. Explicit exclusions, tests/fixtures and unsupported
@@ -268,9 +268,9 @@ Install a pinned winlint development dependency and run `npm ci` first. Add the 
 
 - **Static only.** winlint reads files and runs nothing from your project. It can tell you that `rm` doesn't exist on Windows, not whether your tests pass there.
 - **Shell and platform assumptions.** The default checks target default npm shells. Project-level shell declarations are disclosed as described above; set an explicit policy for Git Bash/WSL requirements. Environment/user overrides cannot be inferred reliably.
-- **Recognising platform checks is a heuristic.** Code behind `if (process.platform === 'win32')`, a constant such as `isWindows`, `test.runIf(isWindows)(…)` or an enclosing function that mentions the platform is left alone. Anything more elaborate can produce a finding that doesn't apply to you. Silence it with a comment.
+- **Recognising platform and binding checks is heuristic.** Code behind `if (process.platform === 'win32')`, a constant such as `isWindows`, `test.runIf(isWindows)(…)` or an enclosing function that mentions the platform is left alone. Anything more elaborate can produce a finding that doesn't apply to you. Silence it with a comment.
 - **One thing about its patterns differs from git.** `.gitignore` and `.gitattributes` patterns are matched as git matches them. That was checked against git itself, on thousands of generated patterns as well as by hand. (`npm run fuzz` in a clone repeats it.) The difference: a pattern with many wildcards isn't matched against a long file name, because that can take minutes. At worst a file it would have left out is looked at, or one it would have let back in stays out.
-- **No automatic fixes yet.** Findings suggest next steps; winlint does not edit source. Implicit file reads skip symlinks beneath the selected root. This is a conservative static scan, not a sandbox for concurrently modified hostile files. See [SECURITY.md](SECURITY.md).
+- **No automatic fixes.** Findings suggest next steps; winlint does not edit source. Implicit file reads skip symlinks beneath the selected root. This is a conservative static scan, not a sandbox for concurrently modified hostile files. See [SECURITY.md](SECURITY.md).
 
 ## Use it from code
 
@@ -284,6 +284,21 @@ for (const finding of result.diagnostics) {
   console.log(finding.location.file, finding.rule, finding.message);
 }
 ```
+
+## Compatibility and support
+
+Winlint 1.x keeps documented CLI flags, JSON report fields and public TypeScript
+exports compatible within the major version. Breaking changes to those contracts require a major release. New rules may add
+findings in minor releases; pin versions and review baseline changes separately.
+Exit code 0 without strict coverage does not prove a complete scan; automated
+checks should request `--require-complete-scan` when incomplete coverage must fail.
+
+See [validation cases](docs/VALIDATION.md) for pinned examples and
+[security guidance](SECURITY.md) before scanning an unfamiliar repository.
+Bug reports, including false positives and missed findings, are welcome. Please
+give the reported rule, a minimal redacted input, your OS, shell and Node version,
+expected behavior and actual result. Don't include secrets, proprietary source
+or sensitive diagnostic details.
 
 ## Contributing
 

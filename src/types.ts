@@ -68,9 +68,9 @@ export interface FileEntry {
 }
 
 /** Why a file (or a directory) could not be fully inspected. */
-export type CoverageReason = 'unreadable' | 'unsafe-path' | 'too-large' | 'parse-failure' | 'invalid-json' | 'unlisted-directory' | 'custom-script-shell' | 'git-inventory-failed';
+export type CoverageReason = 'unreadable' | 'unsafe-path' | 'too-large' | 'parse-failure' | 'invalid-json' | 'invalid-encoding' | 'unlisted-directory' | 'custom-script-shell' | 'git-inventory-failed';
 export interface CoverageIssue { file: string; reason: CoverageReason }
-export type FileRead = { text: string } | { reason: 'missing' | 'unreadable' | 'unsafe-path' | 'too-large' };
+export type FileRead = { text: string } | { reason: 'missing' | 'unreadable' | 'unsafe-path' | 'too-large' | 'invalid-encoding' };
 export interface ScanCoverage { issues: CoverageIssue[]; excluded: number }
 
 export interface FileSource {

@@ -88,9 +88,9 @@ function byteAt(text: string, index: number): number {
 }
 
 /**
- * What the glob library reads as syntax where git reads text. A backslash stays in front of these
- * when git's pattern has one. Unescaped, only the second group is text to git: the others are its
- * wildcards.
+ * What the glob library reads as syntax where git reads text. Use singleton byte classes
+ * for these literal characters rather than mixing backslash escapes with glob syntax.
+ * Unescaped, only the second group is text to git: the others are its wildcards.
  */
 const ESCAPED = new Set([...'*?[]\\()!|"'].map((char) => char.charCodeAt(0)));
 const TEXT = new Set([...'()!|"'].map((char) => char.charCodeAt(0)));
@@ -204,8 +204,7 @@ function asGlob(pattern: string, fold: boolean): string | null {
     if (code === 0x5c /* \ */) {
       code = byteAt(pattern, ++i);
       if (code === 0) return null;
-      if (ESCAPED.has(code)) glob += '\\';
-      glob += pattern[i];
+      glob += ESCAPED.has(code) ? '[' + hex(code) + ']' : pattern[i];
       continue;
     }
     if (code === 0x2a /* * */) {
@@ -227,8 +226,7 @@ function asGlob(pattern: string, fold: boolean): string | null {
       continue;
     }
     if (fold && code >= 0x41 && code <= 0x5a) code += 0x20;
-    if (TEXT.has(code)) glob += '\\';
-    glob += String.fromCharCode(code);
+    glob += TEXT.has(code) ? '[' + hex(code) + ']' : String.fromCharCode(code);
   }
   return glob;
 }
