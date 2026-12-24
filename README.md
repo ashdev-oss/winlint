@@ -129,45 +129,7 @@ winlint follows the platform checks around a call. A POSIX command inside `if (p
 
 winlint stays out of test files, fixtures, examples and benchmarks: by folder (`test/`, `__tests__/`, `fixtures/`, `benchmarks/`, `examples/`, `…-tests/`) or by name (`*.test.ts`, `*.spec.js`, `*-test.ts`). Tests usually run where they are known to work, and their fixtures hold such paths on purpose. It also stays out of code written for another platform, by folder (`mac/`, `linux/`, `posix/`) or by file name (`LinuxUpdater.ts`, `WaylandDisplayServer.ts`). The exception is `spawn-cmd`, which fails wherever the call runs. The same goes for a `package.json` inside a test folder: it is a fixture, and its scripts aren't linted.
 
-### Adopt it incrementally (baseline)
-
-Existing repositories may have known portability debt. Generate a baseline only from
-a complete scan, review it, and save it as a tracked file:
-
-```sh
-npx winlint . --create-baseline > winlint-baseline.json
-npx winlint . --baseline winlint-baseline.json --require-complete-scan
-```
-
-The baseline records hashed finding identities and counts, not source text or line
-numbers. An identical finding moved by ordinary line edits remains known; a duplicate
-beyond the saved count or a changed severity/evidence is reported. Renaming a file or
-changing a rule's message may also invalidate an old fingerprint. It cannot prove a
-changed finding is the same underlying bug, and it cannot protect against an untrusted
-modification of the baseline itself. Review baseline changes separately. In CI, use a
-trusted baseline from your intended branch and pin the winlint version or lockfile.
-
-Baseline creation writes only to stdout (your shell redirects it). It rejects incomplete
-scans or a combined baseline/filter request. Ordinary scans do not change files.
-
-## Scan coverage
-
-The JSON report includes `coverage.issues` and `coverage.excluded`.
-Text and GitHub formats report incomplete coverage too. Reasons include unreadable files,
-unsafe linked paths, files over 2 MiB, source parse failures, invalid package JSON,
-unlisted directories and ambiguous project shell settings. `--require-complete-scan`
-returns exit code 2 for incomplete in-scope coverage; this gate does not prove
-the rules detect every possible bug. Explicit exclusions, tests/fixtures and unsupported
-file types are governed by the selected scope. The tool does not execute target source.
-
-If a project or package `.npmrc` contains a `script-shell` assignment,
-manifest script checks are marked uncertain by default, with no config values printed.
-Set `scriptShell: "default"` if you still want default npm shell portability checks;
-set `scriptShell: "custom"` when your documented shell requirement deliberately
-excludes those checks. Global/user npm config, environment overrides, and a package
-manager's full shell semantics are not emulated. Per-script exclusions remain available.
-
-## Continuous integration
+### Continuous integration
 
 | Rule | Level | What it catches |
 | --- | --- | --- |
@@ -245,6 +207,45 @@ Options
 | 0 | No errors, and warnings within the limit |
 | 1 | Errors found |
 | 2 | Invalid usage, failed scan, or incomplete coverage with `--require-complete-scan` |
+
+## Adopt it incrementally (baseline)
+
+Existing repositories may have known portability debt. Generate a baseline only from
+a complete scan, review it, and save it as a tracked file:
+
+```sh
+npx winlint . --create-baseline > winlint-baseline.json
+npx winlint . --baseline winlint-baseline.json --require-complete-scan
+```
+
+The baseline records hashed finding identities and counts, not source text or line
+numbers. An identical finding moved by ordinary line edits remains known; a duplicate
+beyond the saved count or a changed severity/evidence is reported. Renaming a file or
+changing a rule's message may also invalidate an old fingerprint. It cannot prove a
+changed finding is the same underlying bug, and it cannot protect against an untrusted
+modification of the baseline itself. Review baseline changes separately. In CI, use a
+trusted baseline from your intended branch and pin the winlint version or lockfile.
+
+Baseline creation writes only to stdout (your shell redirects it). It rejects incomplete
+scans or a combined baseline/filter request. The loader accepts UTF-8 (with or without BOM), and BOM-marked UTF-16 including Windows PowerShell 5.1 redirection. Baselines are limited to 16 MiB; generation refuses a baseline too large for the supported encodings before writing any bytes. Split very large scans by package or directory. Ordinary scans do not change files.
+
+## Scan coverage
+
+The JSON report includes `coverage.issues` and `coverage.excluded`.
+Text and GitHub formats report incomplete coverage too. Reasons include unreadable files,
+unsafe linked paths, files over 2 MiB, source parse failures, invalid package JSON,
+unlisted directories, ambiguous project shell settings and Git inventory failures. A corrupted/unreadable index in a recognized Git worktree may trigger a fallback filesystem scan, but is always recorded as incomplete, even with broad exclusions. `--require-complete-scan`
+returns exit code 2 for incomplete in-scope coverage; this gate does not prove
+the rules detect every possible bug. Explicit exclusions, tests/fixtures and unsupported
+file types are governed by the selected scope. The tool does not execute target source.
+
+If a project or package `.npmrc` contains a `script-shell` assignment,
+manifest script checks are marked uncertain by default, with no config values printed.
+Set `scriptShell: "default"` if you still want default npm shell portability checks;
+set `scriptShell: "custom"` when your documented shell requirement deliberately
+excludes those checks. Global/user npm config, environment overrides, and a package
+manager's full shell semantics are not emulated. Per-script exclusions remain available.
+
 
 ## Continuous integration
 

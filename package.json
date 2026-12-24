@@ -1,6 +1,6 @@
 {
   "name": "winlint",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Lint a Node project for the things that break on Windows: npm scripts, file names, paths and child_process calls.",
   "license": "MIT",
   "author": "ashdev-oss",

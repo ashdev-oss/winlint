@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import { MAX_INPUT_BYTES } from './files.js';
+import { open, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { WinlintError } from './config.js';
 import type { Diagnostic, LintResult } from './types.js';
+
+export const MAX_BASELINE_BYTES = 16 * 1024 * 1024;
 
 export interface BaselineEntry { fingerprint: string; count: number }
 export interface Baseline { schemaVersion: 1; entries: BaselineEntry[] }
@@ -46,14 +48,52 @@ export function parseBaseline(value: unknown): Baseline {
   return { schemaVersion: 1, entries: validated };
 }
 
+/** Produce a loadable canonical baseline or fail before writing any bytes. Allow for
+ * Windows PowerShell 5.1's UTF-16LE BOM, CRLF conversion and an extra final line.
+ */
+export function serializeBaseline(baseline: Baseline): string {
+  const text = JSON.stringify(parseBaseline(baseline), null, 2) + '\n';
+  const windowsBytes = Buffer.byteLength(text.replace(/\n/g, '\r\n'), 'utf16le') + 6;
+  if (Buffer.byteLength(text, 'utf8') + 5 > MAX_BASELINE_BYTES || windowsBytes > MAX_BASELINE_BYTES) {
+    throw new WinlintError('Baseline is too large for a guaranteed round-trip (16 MiB input limit). Split the scan scope.');
+  }
+  return text;
+}
+
+function decodeBaseline(bytes: Buffer): string {
+  const utf16le = bytes[0] === 0xff && bytes[1] === 0xfe;
+  const utf16be = bytes[0] === 0xfe && bytes[1] === 0xff;
+  const encoding = utf16le ? 'utf-16le' : utf16be ? 'utf-16be' : 'utf-8';
+  try { return new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+  catch { throw new WinlintError('Invalid baseline text encoding. Use UTF-8 or BOM-marked UTF-16.'); }
+}
+
 export async function loadBaseline(file: string): Promise<Baseline> {
   try {
-    const info = await stat(file);
-    if (!info.isFile() || info.size > MAX_INPUT_BYTES) throw new WinlintError('Baseline must be a regular file of no more than 2 MiB.');
-    return parseBaseline(JSON.parse(await readFile(file, 'utf8')));
+    // Check before open to avoid blocking on a special file. Check the opened handle
+    // again and read at most its original size + one byte, even if it is replaced/grows.
+    const initial = await stat(file);
+    if (!initial.isFile() || initial.size > MAX_BASELINE_BYTES) throw new WinlintError('Baseline must be a regular file of no more than 16 MiB.');
+    const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > MAX_BASELINE_BYTES) throw new WinlintError('Baseline must be a regular file of no more than 16 MiB.');
+      const buffer = Buffer.alloc(info.size + 1);
+      let used = 0;
+      while (used < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, used, buffer.length - used, used);
+        if (bytesRead === 0) break;
+        used += bytesRead;
+      }
+      if (used !== info.size) throw new WinlintError('Baseline changed size while being read; retry from a stable file.');
+      const text = decodeBaseline(buffer.subarray(0, used));
+      let value: unknown;
+      try { value = JSON.parse(text); } catch { throw new WinlintError('Invalid baseline JSON.'); }
+      return parseBaseline(value);
+    } finally { await handle.close(); }
   } catch (error) {
     if (error instanceof WinlintError) throw error;
-    throw new WinlintError(`Could not read baseline: ${error instanceof Error ? error.message : String(error)}`);
+    throw new WinlintError('Could not read baseline: ' + (error instanceof Error ? error.message : String(error)));
   }
 }
 

@@ -1,7 +1,7 @@
 import type { Writable } from 'node:stream';
 import { HELP, VERSION, parseArgs } from './args.js';
 import { WinlintError } from './config.js';
-import { applyBaseline, createBaseline, loadBaseline } from './baseline.js';
+import { applyBaseline, createBaseline, loadBaseline, serializeBaseline } from './baseline.js';
 import { lint } from './lint.js';
 import { formatGithub, formatJson, formatRules, formatText } from './reporter.js';
 
@@ -40,7 +40,7 @@ export async function main(argv: readonly string[], io: StandardStreams = { out:
       maxPathLength: options.maxPathLength,
     });
     if (options.createBaseline) {
-      io.out.write(JSON.stringify(createBaseline(result), null, 2) + '\n');
+      io.out.write(serializeBaseline(createBaseline(result)));
       return 0;
     }
     if (options.baselinePath) result = applyBaseline(result, await loadBaseline(options.baselinePath));

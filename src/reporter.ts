@@ -77,7 +77,10 @@ export function formatText(result: LintResult, options: ReportOptions = {}): str
     out.push(paint(tone, summary) + ` in ${count(files, 'file')} (checked ${count(result.filesChecked, 'file')})`);
   }
   if (result.sourceKind === 'filesystem') {
-    out.push(paint('2', 'Not a git repository with staged files, so the directory was scanned instead of the index.'));
+    const failedGit = result.coverage.issues.some(issue => issue.reason === 'git-inventory-failed');
+    out.push(paint('2', failedGit
+      ? 'Git repository inventory could not be listed; filesystem fallback is incomplete.'
+      : 'Not a git repository with staged files, so the directory was scanned instead of the index.'));
   }
   if (result.unreadable > 0) {
     out.push(paint('2', `${count(result.unreadable, 'file')} in the file list couldn't be read, so ${result.unreadable === 1 ? 'its' : 'their'} contents weren't checked.`));

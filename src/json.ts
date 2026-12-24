@@ -38,10 +38,17 @@ export function scriptKeyPositions(text: string): Map<string, Position> {
     i++;
     return JSON.parse(`${raw}"`) as string;
   };
+  // Script keys are visited in increasing source-offset order. Track position with
+  // a single monotonic cursor instead of rescanning the entire prefix for every key.
+  let positionCursor = 0;
+  let line = 1;
+  let lineStart = 0;
   const positionOf = (offset: number): Position => {
-    const before = text.slice(0, offset);
-    const line = before.split('\n').length;
-    return { line, column: offset - before.lastIndexOf('\n') };
+    while (positionCursor < offset) {
+      if (text[positionCursor] === '\n') { line++; lineStart = positionCursor + 1; }
+      positionCursor++;
+    }
+    return { line, column: offset - lineStart + 1 };
   };
 
   const value = (): void => {

@@ -2,6 +2,11 @@
 
 winlint follows [Semantic Versioning](https://semver.org/). New rules are added in minor versions, because a new rule can report findings that a project didn't have before.
 
+## 1.0.0-rc.2 — unreleased successor candidate
+
+- Preserve recognized Git inventory failures as incomplete coverage through filesystem fallback.
+- Fix large baseline round-trip and Windows PowerShell 5.1 BOM/UTF-16 redirection compatibility; retain a bounded 16 MiB reader and refuse oversized generation.
+
 ## 1.0.0-rc.1 — unreleased candidate
 
 - Disclose incomplete scan coverage, including unreadable, unsupported, unsafe and oversized inputs; strict mode can fail closed on incomplete coverage.

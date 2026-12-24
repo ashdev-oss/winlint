@@ -76,6 +76,12 @@ export async function gitFileSource(root: string): Promise<FileSource | null> {
     });
     stdout = String(result.stdout);
   } catch {
+    // Distinguish a real repository whose index cannot be listed from a loose folder.
+    // The fallback may still provide useful findings, but it cannot certify inventory completeness.
+    if (await repositoryRoot(root)) {
+      const fallback = await walkFileSource(root);
+      return { ...fallback, coverageIssues: [...(fallback.coverageIssues ?? []), { file: '.', reason: 'git-inventory-failed' }] };
+    }
     return null;
   }
   // An empty index usually means "nothing staged yet", so let the walk take over.

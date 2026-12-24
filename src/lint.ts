@@ -65,7 +65,7 @@ export async function lint(cwd: string = process.cwd(), options: LintOptions = {
   const isRelevant = (file: { path: string }) => isPackageJson(file.path) || isSourceFile(file.path) || isWorkflow(file.path);
   const relevant = files.filter(isRelevant);
   const inspectable = relevant.filter(file => !isIgnored(file.path) && !(isPackageJson(file.path) && isTestFile(file.path)));
-  const coverage: CoverageIssue[] = (source.coverageIssues ?? []).filter(issue => !isIgnored(issue.file));
+  const coverage: CoverageIssue[] = (source.coverageIssues ?? []).filter(issue => issue.reason === 'git-inventory-failed' || !isIgnored(issue.file));
   const manifestPaths = inspectable.filter(file => isPackageJson(file.path)).map(file => file.path);
   const npmrcPaths = config.scriptShell === undefined && manifestPaths.length
     ? [...new Set(['.npmrc', ...manifestPaths.map(file => file.slice(0, -'package.json'.length) + '.npmrc')])]

@@ -1,6 +1,6 @@
 # Release candidate checklist
 
-The v1.0.0-rc.1 work is a candidate, not a published release. A maintainer must
+The v1.0.0-rc.2 work is a candidate, not a published release. A maintainer must
 review the exact candidate, resolve material independent-review findings, and
 verify all supported system jobs before authorizing a tag/publish.
 
