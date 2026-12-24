@@ -92,8 +92,8 @@ function byteAt(text: string, index: number): number {
  * for these literal characters rather than mixing backslash escapes with glob syntax.
  * Unescaped, only the second group is text to git: the others are its wildcards.
  */
-const ESCAPED = new Set([...'*?[]\\()!|"'].map((char) => char.charCodeAt(0)));
-const TEXT = new Set([...'()!|"'].map((char) => char.charCodeAt(0)));
+const ESCAPED = new Set([...'*?[]\\()!|+"'].map((char) => char.charCodeAt(0)));
+const TEXT = new Set([...'()!|+"'].map((char) => char.charCodeAt(0)));
 
 /** The named classes git knows inside a bracket expression, as ranges of bytes. */
 const NAMED: ReadonlyMap<string, readonly (readonly [number, number])[]> = new Map([
@@ -193,7 +193,7 @@ function readBracket(pattern: string, open: number, fold: boolean): { close: num
  * Rewrites a pattern as git reads it into one the glob library reads the same way. Git reads a
  * pattern as bytes, with the letter case of ASCII letters outside brackets and escapes folded
  * where the file system can't tell `A` from `a`. A backslash escapes whichever byte follows it.
- * Parentheses, a vertical bar, a leading `!` and a quote are syntax to the library and text to
+ * Parentheses, a vertical bar, a plus, a leading `!` and a quote are syntax to the library and text to
  * git. A bracket expression is rebuilt from the bytes it meets, because the library reads `\d`
  * and a backwards range inside one differently. Null when no path can match.
  */

@@ -12,7 +12,7 @@ winlint follows [Semantic Versioning](https://semver.org/). New rules are added 
   and avoiding guesses about unknown options or dynamic arguments.
 - Reject invalid UTF-8 inputs as incomplete, reject literal Windows-invalid separators,
   bound implicit file reads, and disable Git fsmonitor when listing project files.
-- Fix a Git pattern differential mismatch where adjacent escaped literal backslash and pipe could become an alternation.
+- Fix Git pattern differential mismatches where adjacent escaped literal backslash and pipe could become an alternation, or a literal plus after a bracket expression could become a regex quantifier.
 - Add a negative example for every rule, controlled representative platform checks,
   Node 26 LTS to the supported CI matrix, and include the security policy in the package.
 - Document benchmark scope, support expectations and release checks.

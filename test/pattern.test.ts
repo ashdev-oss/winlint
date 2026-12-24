@@ -87,6 +87,18 @@ describe('compilePattern', () => {
     expect(matches('/\\\\|Ä*.*', 'deep/\\|Ä.js')).toBe(false);
   });
 
+  it('keeps plus signs literal after bracket expressions and wildcards', () => {
+    for (const pattern of ['/[ab]+??/', '/[ab]\\+??/']) {
+      expect(matches(pattern, 'abc')).toBe(false);
+      expect(matches(pattern, 'abbc')).toBe(false);
+      expect(matches(pattern, 'a+bc')).toBe(true);
+    }
+    expect(matches('/[^][]+??/', 'src')).toBe(false);
+    expect(matches('/[^][]+??/', 's+rc')).toBe(true);
+    expect(matches('/?+??/', 'a+bc')).toBe(true);
+    expect(matches('/?+??/', 'abc')).toBe(false);
+  });
+
   it('reads a run of stars as git does: `**` where it stands for folders on its own, one `*` anywhere else', () => {
     expect(matches('***', 'src/a.js')).toBe(true);
     expect(matches('a/***/b', 'a/b')).toBe(true);

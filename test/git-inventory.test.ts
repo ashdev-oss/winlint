@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -36,6 +36,21 @@ describe('Git inventory failure is not a complete scan', () => {
     expect(skipped.code).toBe(2);
     expect((await run(['--create-baseline', root])).code).toBe(2);
     expect((await run([root])).stdout).toContain('Git repository inventory could not be listed');
+  });
+  it('does not hide a source directory by treating a literal plus as a regex quantifier', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'winlint-inventory-'));
+    roots.push(root);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    await writeFile(path.join(root, '.gitignore'), '/[^][]+??/\n');
+    await mkdir(path.join(root, 'src'));
+    await writeFile(path.join(root, 'src', 'bad.js'), "import { execSync } from 'node:child_process'; execSync('rm -rf dist');");
+    expect(spawnSync('git', ['-c', 'core.excludesFile=', 'check-ignore', 'src/bad.js'], { cwd: root }).status).toBe(1);
+    const checked = await run(['--json', '--require-complete-scan', root]);
+    expect(checked.code).toBe(1);
+    const result = JSON.parse(checked.stdout);
+    expect(result.coverage.issues).toEqual([]);
+    expect(result.filesChecked).toBe(1);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ location: expect.objectContaining({ file: 'src/bad.js' }), rule: 'posix-command', severity: 'error' }));
   });
   it('still permits a loose directory or valid empty Git index', async () => {
     const root = await project();
