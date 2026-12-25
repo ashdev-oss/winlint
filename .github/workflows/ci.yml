@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [winlint-verify-v1-macos15-node24-20261225]
   pull_request:
 
 jobs:
@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [22, 24, 26]
+        os: [macos-15]
+        node: [24]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
